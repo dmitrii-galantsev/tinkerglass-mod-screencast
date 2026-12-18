@@ -9,9 +9,13 @@
 #include <assert.h>
 #include <limits.h>
 #include <signal.h>
-/* TG_TEST_STUCK_KIDS: the bridge's TERM and KILL to another process do not arrive, as for a session process stuck in the kernel */
+#include <sys/un.h>
+/* TG_TEST_STUCK_KIDS: the bridge's TERM and KILL to another process do not arrive, as for a process stuck in the kernel */
 static int stuck_kill(pid_t pid, int sig);
 #define kill stuck_kill
+#include "../bridge/http.h"
+/* the bridge registers its HTTP listener at start; only the HTTP tests (http_driver.c) want it bound */
+#define http_listen() do { if (getenv("TG_TEST_HTTP")) (http_listen)(); } while (0)
 #define main bridge_main
 #include "../bridge/screencast_bridge.c"
 #undef main
@@ -22,45 +26,33 @@ static int stuck_kill(pid_t pid, int sig) {
 }
 
 /* ---- fake sources and interface ---- */
-static int g_restarts;
-static uint32_t g_au_n;
-
-int liveview_open(char *why, size_t n) { (void)why; (void)n; return 0; }
-int liveview_next(au_t *out, int ms) {
-    usleep((useconds_t)(ms < 5 ? ms : 5) * 1000);
-    static const uint8_t key[] = { 0, 0, 0, 1, 0x67, 1, 2, 3 };
-    out->data = malloc(sizeof key);
-    memcpy(out->data, key, sizeof key);
-    out->n = sizeof key;
-    out->pts_us = now_us();
-    out->key = 1;
-    g_au_n++;
-    return 1;
-}
-static uint64_t g_sample_age;            /* how long ago the fake counters were read */
-void liveview_counters(lv_counters_t *c) { memset(c, 0, sizeof *c); c->t = now_us() - g_sample_age; }
-void liveview_restart(void) { g_restarts++; }
-void liveview_close(void) {}
-int drone_open(int scale, int fps, char *why, size_t n) { (void)scale; (void)fps; (void)why; (void)n; return 0; }
-int drone_next(dframe_t *out, int ms) {
-    usleep((useconds_t)(ms < 5 ? ms : 5) * 1000);
-    out->w = 720;
-    out->h = 540;
-    out->n = 720u * 540 * 3 / 2;
-    out->data = calloc(1, out->n);
-    out->pts_us = now_us();
-    return 1;
-}
-void drone_counters(lv_counters_t *c) { memset(c, 0, sizeof *c); c->t = now_us(); }
-void drone_close(void) {}
+#include "fake_sources.h"
 int bulk_ready(void) { return 1; }
 static int g_busy;                      /* bulk_open says EBUSY this many times, naming g_busy_by */
 static const char *g_busy_by = "";
 static int g_iface = -1;                /* then gives this, or fails */
 static int g_opens, g_closes;
+static int g_sock_fd = -1;              /* TG_TEST_USB_SOCK: the interface is a connection to the test's server */
 int bulk_open(const char *who, char *holder, size_t holder_n) {
     (void)who;
     g_opens++;
+    if (getenv("TG_TEST_USB_HOLDER")) {
+        snprintf(holder, holder_n, "%s", getenv("TG_TEST_USB_HOLDER"));
+        errno = EBUSY;
+        return -1;
+    }
+    if (getenv("TG_TEST_USB_SOCK")) {
+        struct sockaddr_un a = { .sun_family = AF_UNIX };
+        snprintf(a.sun_path, sizeof a.sun_path, "%s", getenv("TG_TEST_USB_SOCK"));
+        int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+        if (fd < 0 || connect(fd, (struct sockaddr *)&a, sizeof a) < 0) {
+            if (fd >= 0) close(fd);
+            errno = ENODEV;
+            return -1;
+        }
+        g_sock_fd = fd;
+        return fd;
+    }
     if (g_busy) {
         g_busy--;
         snprintf(holder, holder_n, "%s", g_busy_by);
@@ -72,8 +64,15 @@ int bulk_open(const char *who, char *holder, size_t holder_n) {
 }
 static int g_signal_ok;                 /* bulk_signal_holder reports a signal sent through the pidfd */
 int bulk_signal_holder(const char *who, const char *holder, int sig) { (void)who; (void)holder; (void)sig; return g_signal_ok; }
-int bulk_drain(int ms) { (void)ms; return 0; }
-void bulk_close(void) { g_closes++; }
+int bulk_drain(int ms) {
+    (void)ms;
+    if (getenv("TG_TEST_DRAIN_MS")) usleep((useconds_t)atoi(getenv("TG_TEST_DRAIN_MS")) * 1000);
+    return 0;
+}
+void bulk_close(void) {
+    g_closes++;
+    if (g_sock_fd >= 0) { close(g_sock_fd); g_sock_fd = -1; }
+}
 
 /* ---- the PC side ---- */
 static int g_pc;
@@ -131,27 +130,42 @@ static size_t next_record(char tag[5], uint8_t *body, size_t cap) {
     return n;
 }
 
-static void *run_session(void *unused) { (void)unused; session(); return NULL; }
+/* bridge_listen's conn_fn for the tests: says who connected, then closes */
+static void test_conn(int fd, const char *peer) {
+    char line[64];
+    int n = snprintf(line, sizeof line, "hello %s\n", peer);
+    (void)!write(fd, line, (size_t)n);
+    usleep(getenv("TG_TEST_LISTEN_HOLD_MS") ? (useconds_t)atoi(getenv("TG_TEST_LISTEN_HOLD_MS")) * 1000 : 50000);
+    close(fd);
+}
+
+static conn_t *g_conn;
+static void *run_session(void *unused) { (void)unused; session(g_conn); return NULL; }
 
 static pthread_t start(void) {
     int sv[2];
     assert(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
-    g_cfd = sv[0];
+    g_conn = calloc(1, sizeof *g_conn);
+    assert(g_conn);
+    g_conn->io.fd = sv[0];
+    g_conn->kind = "USB";
+    g_conn->helo_s = 30;
+    snprintf(g_conn->peer, sizeof g_conn->peer, "USB");
     g_pc = sv[1];
-    atomic_store(&g_stop, 0);
-    g_end[0] = 0;
-    g_rx_n = 0;
-    g_broken = 0;
-    g_restarts = 0;
     pthread_t t;
     assert(pthread_create(&t, NULL, run_session, NULL) == 0);
     return t;
 }
 
-static void finish(pthread_t t) {
+static void settle(void) { usleep((TG_CAST_NET_LINGER_MS + 150) * 1000); }
+
+static void done(pthread_t t) {
     pthread_join(t, NULL);
-    close(g_cfd);
+    close(g_conn->io.fd);
     close(g_pc);
+    free(g_conn);
+    g_conn = NULL;
+    settle();
 }
 
 /* reads up to DONE; the reason, and how many FRAM records came after INFO(nonce) (-1: no such INFO) */
@@ -179,7 +193,7 @@ static int hold_usb(void) {
 }
 
 static atomic_int g_usb_done, g_usb_rc;
-static void *run_usb(void *unused) { (void)unused; atomic_store(&g_usb_rc, serve_usb()); atomic_store(&g_usb_done, 1); return NULL; }
+static void *run_usb(void *unused) { (void)unused; usb_session(); atomic_store(&g_usb_rc, 0); atomic_store(&g_usb_done, 1); return NULL; }
 
 /* the interface: a holder that has not named itself yet is waited for, a named one other than us is not */
 static void interface_tests(void) {
@@ -190,7 +204,6 @@ static void interface_tests(void) {
     g_busy_by = "";
     g_opens = 0;
     assert(take_interface() == sv[0] && g_opens == 4);
-    /* a signalled holder is named in the log when the interface comes free; the log is the file vlog writes under its quota */
     char ldir[] = "/tmp/screencast-takeover-XXXXXX";
     assert(mkdtemp(ldir));
     snprintf(g_log_path, sizeof g_log_path, "%s/bridge.log", ldir);
@@ -240,7 +253,7 @@ static void interface_tests(void) {
     for (int i = 0; i < 300 && !atomic_load(&g_usb_done); i++) usleep(10000);
     assert(atomic_load(&g_usb_done));
     pthread_join(t, NULL);
-    assert(atomic_load(&g_usb_rc) == 1 && g_closes == 1);
+    assert(atomic_load(&g_usb_rc) == 0 && g_closes == 1);
     rmdir(blocker);
     rmdir(dir);
     unsetenv("TG_RUN_DIR");
@@ -250,27 +263,33 @@ static void interface_tests(void) {
 }
 
 int main(int argc, char **argv) {
-    if (argc > 1 && !strcmp(argv[1], "--serve")) return bridge_main(argc - 1, argv + 1);
+    if (getenv("TG_TEST_FRAME_BYTES")) atomic_store(&g_fake_frame_bytes, atoi(getenv("TG_TEST_FRAME_BYTES")));
+    if (getenv("TG_TEST_PERIOD_US")) atomic_store(&g_fake_period_us, atoi(getenv("TG_TEST_PERIOD_US")));
+    if (argc > 1 && !strcmp(argv[1], "--serve")) {
+        if (getenv("TG_TEST_LISTEN")) bridge_listen("test_port", atoi(getenv("TG_TEST_LISTEN")), test_conn);
+        return bridge_main(argc - 1, argv + 1);
+    }
     if (argc > 1 && !strcmp(argv[1], "--hold-usb")) return hold_usb();
     signal(SIGPIPE, SIG_IGN);
+    atexit(status_remove);
     int frames;
 
     interface_tests();
 
-    /* a stale HELO first: the current PC still gets its INFO, and the liveview restarts at a key frame */
+    /* a stale HELO first: the current PC still gets its INFO and its frames */
     pthread_t t = start();
     helo(111, SCREENCAST_PIXFMT_H264, 0, 0);
     helo(222, SCREENCAST_PIXFMT_H264, 0, 0);
     const char *why = until_done(222, &frames);
-    finish(t);
-    assert(frames >= 3 && g_restarts == 1);
+    done(t);
+    assert(frames >= 3);
     assert(!strcmp(why, "the PC quit"));
 
     /* the default format (0, H.264) with drone controls is refused, not silently served */
     t = start();
     helo(333, 0, 2, 10);
     why = until_done(333, &frames);
-    finish(t);
+    done(t);
     assert(frames == 0 && strstr(why, "scale and fps must be 0"));
 
     /* a later HELO with other settings ends the session */
@@ -279,10 +298,10 @@ int main(int argc, char **argv) {
     char tag[5];
     uint8_t body[64];
     next_record(tag, body, sizeof body);
-    assert(!strcmp(tag, "INFO") && get32(body + 4) == 444 && get32(body + 8) == 720 && get32(body + 12) == 540);
+    assert(!strcmp(tag, "INFO") && get32(body + 4) == 444 && get32(body + 8) == FAKE_DRONE_W / 2 && get32(body + 12) == FAKE_DRONE_H / 2);
     helo(555, SCREENCAST_PIXFMT_H264, 0, 0);
     why = until_done(555, &frames);
-    finish(t);
+    done(t);
     assert(frames == 0 && strstr(why, "other settings"));   /* the current PC sees the reason, not a silence */
 
     /* a stale NV12 HELO with the defaults, then the current PC asking for them by value: the same stream */
@@ -290,7 +309,15 @@ int main(int argc, char **argv) {
     helo(666, SCREENCAST_PIXFMT_NV12, 0, 0);
     helo(777, SCREENCAST_PIXFMT_NV12, 2, 30);
     why = until_done(777, &frames);
-    finish(t);
+    done(t);
+    assert(frames >= 3 && !strcmp(why, "the PC quit"));
+
+    /* the same at scale 4, where the drone's picture is not a whole fraction of the screen's width */
+    t = start();
+    helo(668, SCREENCAST_PIXFMT_NV12, 4, 30);
+    helo(778, SCREENCAST_PIXFMT_NV12, 4, 30);
+    why = until_done(778, &frames);
+    done(t);
     assert(frames >= 3 && !strcmp(why, "the PC quit"));
 
     /* an earlier session's HELO and its QUIT, then the current HELO, all in one read: the QUIT is not the current PC's */
@@ -301,11 +328,10 @@ int main(int argc, char **argv) {
     helo(999, SCREENCAST_PIXFMT_H264, 0, 0);
     pc_flush();
     why = until_done(999, &frames);
-    finish(t);
+    done(t);
     assert(frames >= 3 && !strcmp(why, "the PC quit"));
 
-    /* the log past its cap, written by the bridge and a session process that inherited it: each rotation moves a
-     * full log to .1, never the file another process has just reopened */
+    /* the log past its cap: each rotation moves a full log to .1 */
     char dir[] = "/tmp/screencast-rotate-XXXXXX";
     assert(mkdtemp(dir));
     snprintf(g_log_path, sizeof g_log_path, "%s/bridge.log", dir);
@@ -313,19 +339,13 @@ int main(int argc, char **argv) {
     g_quota = mmap(NULL, sizeof *g_quota, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
     assert(g_quota != MAP_FAILED);
     atomic_store(&g_quota->window_ms, (long long)(now_us() / 1000));
-    atomic_store(&g_quota->lines, INT_MIN);         /* no quota here: lines enough for several rotations */
-    pid_t kid = fork();
-    assert(kid >= 0);
-    for (int i = 0; i < 1500; i++) vlog("%s %d %0400d", kid ? "bridge" : "session", i, 0);
-    if (!kid) _exit(0);
-    int st;
-    assert(waitpid(kid, &st, 0) == kid && WIFEXITED(st) && !WEXITSTATUS(st));
+    atomic_store(&g_quota->lines, INT_MIN);
+    for (int i = 0; i < 1500; i++) vlog("bridge %d %0400d", i, 0);
     char prev[320];
     snprintf(prev, sizeof prev, "%s.1", g_log_path);
     struct stat cur, old;
     assert(stat(g_log_path, &cur) == 0 && stat(prev, &old) == 0);
     assert(old.st_size > TG_LIMIT_LOG_BYTES && cur.st_size <= TG_LIMIT_LOG_BYTES + 1024);
-    /* a .1 that cannot be replaced: the log stops at its cap instead of growing on */
     unlink(prev);
     assert(mkdir(prev, 0755) == 0);
     for (int i = 0; i < 1500; i++) vlog("bridge %d %0400d", i, 0);
@@ -333,6 +353,7 @@ int main(int argc, char **argv) {
     rmdir(prev);
     unlink(g_log_path);
     rmdir(dir);
+    g_quota = NULL;
 
     /* STAT covers the interval up to when the counters were read, not up to when it went out */
     g_sample_age = 300000;
@@ -348,7 +369,7 @@ int main(int argc, char **argv) {
     }
     pc_send("QUIT", NULL, 0);
     why = until_done(1010, &frames);
-    finish(t);
+    done(t);
     g_sample_age = 0;
 
     puts("screencast bridge ok");

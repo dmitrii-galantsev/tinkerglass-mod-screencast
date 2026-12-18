@@ -1,164 +1,76 @@
-import { panelLimits, type PanelClient } from "#tg/panel";
-import { accessUnit, type AccessUnit } from "./h264.ts";
+// A Screen Cast session on the standalone panel: the USB video interface comes from PanelClient.video
+// (the panel host opens it), the bridge is launched through PanelClient.launch without replacing a
+// running one, and a running bridge is asked for the USB interface or the network with a request
+// file in Screen Cast's run directory (PanelClient.writeRunFile).
+import type { PanelClient } from "#tg/panel";
+import contract from "../contract.json" with { type: "json" };
+import { startCast, type Cast, type Pipe } from "./cast.ts";
+import type { AccessUnit } from "./h264.ts";
 import type { Health } from "./health.ts";
-import { hello, newNonce, PIXFMT, ping, quit, Reader, type Info, type Want } from "./wire.ts";
+import type { Info, Want } from "./wire.ts";
 
-export interface CastOptions {
-  client: Pick<PanelClient, "video" | "launch">;
+export interface PanelCastOptions {
+  client: PanelClient;
   want: Want;
   health: Health;
   onFrame: (data: Uint8Array, info: Info, ptsUs: number, au: AccessUnit | null) => void;
   onLog?: (line: string) => void;
-  /** gives up the start: the interface goes back, and no bridge is launched after it */
   signal?: AbortSignal;
 }
 
-export interface Cast {
-  info: Info;
-  /** resolves with why the session ended */
-  ended: Promise<string>;
-  /** the session ended on a transport or parsing error or a bridge gone silent, not because either side ended it */
-  failed: () => boolean;
-  stop: (why?: string) => Promise<void>;
+let requestSeq = 0;
+
+/** Ask a running bridge to take the USB video interface or to serve the network too. */
+export async function requestBridge(client: PanelClient, line: "usb" | "net", onLog?: (line: string) => void): Promise<void> {
+  const name = `req-panel-${Date.now()}-${++requestSeq}`;
+  onLog?.(line === "net" ? "asking the running bridge to serve the network" : "asking the running bridge for the USB video interface");
+  await client.writeRunFile(name, new TextEncoder().encode(`${line}\n`));
 }
 
-/** The bridge answers HELO with INFO within this long; NV12 longer: its INFO waits for the first frame, from
- *  either of two channels it tries in turn. */
-const INFO_MS = 5000;
-const NV12_INFO_MS = 2 * panelLimits.liveviewFirstFrameMs + 6000;
-/** A liveview source that gives no frame within this long is taken as unavailable. */
-const FIRST_FRAME_MS = 4000;
-/** Stopping waits this long for QUIT to go out, and again for the interface to close. */
-const STOP_WAIT_MS = 1000;
-const PING_MS = 1000;
-/** A started cast that hears nothing this long has lost its bridge (STAT comes every second): one
- *  that was replaced or killed sends no DONE, and the read just waits while tg-usbd keeps ep0. */
-const SILENT_MS = 4000;
-const CANCELLED = "the start was cancelled";
-
-/** Resolves with CANCELLED once `signal` aborts; never without one. */
-function cancelledBy(signal?: AbortSignal): Promise<string> {
-  return new Promise<string>((ok) => {
-    if (signal?.aborted) ok(CANCELLED);
-    else signal?.addEventListener("abort", () => ok(CANCELLED), { once: true });
+/** Resolves "cancelled" once signal aborts; never without one. */
+function cancelledBy(signal?: AbortSignal): Promise<"cancelled"> {
+  return new Promise((ok) => {
+    if (signal?.aborted) ok("cancelled");
+    else signal?.addEventListener("abort", () => ok("cancelled"), { once: true });
   });
 }
 
-interface Deadline { expired: Promise<string>; cancel: () => void }
-
-/** Resolves with `why` after `ms`, unless cancelled. */
-function deadline(ms: number, why: string): Deadline {
-  let t: ReturnType<typeof setTimeout>;
-  const expired = new Promise<string>((ok) => { t = setTimeout(() => ok(why), ms); });
-  return { expired, cancel: () => clearTimeout(t) };
-}
-
-/** A promise and the function that resolves it. */
-function signal<T>() {
-  let resolve!: (v: T) => void;
-  const promise = new Promise<T>((ok) => { resolve = ok; });
-  return { promise, resolve };
-}
-
-export async function startCast(o: CastOptions): Promise<Cast> {
-  const where = "USB video interface";
-  const cancelled = cancelledBy(o.signal);
-  const startFailed = (e: unknown) => { o.health.end(e instanceof Error ? e.message : String(e)); return e; };
-  const video = o.client.video;
-  let opened = false;
+/** A launch failure with the bridge log's last line, when the panel can read it. */
+async function launchError(client: PanelClient, error: unknown): Promise<Error> {
+  const message = error instanceof Error ? error.message : String(error);
   try {
-    if (o.signal?.aborted) throw new Error(CANCELLED);
-    await video.open();
-    opened = true;
-    if (o.signal?.aborted) throw new Error(CANCELLED);
-    const launching = o.client.launch(0);
-    if (await Promise.race([launching.then(() => ""), cancelled]) === CANCELLED || o.signal?.aborted)
-      throw new Error(CANCELLED);
-  } catch (error) {
-    if (opened) {
-      try { await video.close(); }
-      catch (closeError) {
-        throw startFailed(new AggregateError([error, closeError], `cast start failed: ${String(error)}; video close failed: ${String(closeError)}`));
-      }
-    }
-    throw startFailed(error);
-  }
-  const h = o.health;
-  const nonce = newNonce();
-  const reader = new Reader(nonce);
-  let info: Info | null = null;
-  let running = true, failed = false;
-  const ended = signal<string>();
-  const gotInfo = signal<Info>();
-  const gotFrame = signal<void>();
+    if (typeof client.readFile !== "function") return new Error(message);
+    const log = new TextDecoder().decode(await client.readFile(contract.panel.bridge_log)).trim();
+    const last = log.split("\n").pop()?.replace(/^\d+ /, "");
+    return new Error(last && !message.includes(last) ? `${message}: ${last}` : message);
+  } catch { return new Error(message); }
+}
 
-  // sends go out in order
-  let tail: Promise<void> = Promise.resolve();
-  let heard = performance.now();
-  const transport = "USB";
-  // a transport failure or a silent bridge after the start ends the cast as failed and releases the transport
-  const lost = (why: string) => { if (running) { failed = true; void stop(why); } };
-  const send = (b: Uint8Array) => (tail = tail.then(() => video.send(b)).catch((e) => lost(`${transport}: ${(e as Error).message}`)));
-  const pinger = setInterval(() => {
-    if (info && performance.now() - heard > SILENT_MS) lost(`the Screen Cast bridge sent nothing for ${SILENT_MS / 1000} s`);
-    else send(ping(performance.now() * 1000));
-  }, PING_MS);
-
-  // every caller waits for the one shutdown: a retry must not start while it can still end the shared health
-  let stopping: Promise<void> | undefined;
-  const stop = (why = "stopped") => stopping ??= (async () => {
-    running = false;
-    clearInterval(pinger);
-    // only once answered: a QUIT the bridge never read stays in the endpoint after the HELO before
-    // it, and a later bridge would answer that HELO and then end the next PC's cast on it
-    if (info) send(quit());
-    // the bridge may be gone or not reading: QUIT and the close are best-effort, bounded
-    await Promise.race([tail, deadline(STOP_WAIT_MS, "").expired]);
-    await Promise.race([video.close().catch(() => {}), deadline(STOP_WAIT_MS, "").expired]);
-    h.end(why);
-    ended.resolve(why);
-  })();
-
-  (async () => {
-    try {
-      while (running) {
-        const chunk = await video.recv();
-        if (!running) break;              // stop() ran while the read was pending: nothing more reaches the caller
-        heard = performance.now();
-        h.rx(chunk.length);
-        for (const m of reader.push(chunk)) {
-          if (!running) break;
-          if (m.type === "info") { info = m.info; h.start(m.info); gotInfo.resolve(m.info); }
-          else if (m.type === "frame" && info) {
-            const au = info.pixfmt === PIXFMT.H264 ? accessUnit(m.data) : null;
-            h.frame(m.data.length, au ? au.key : true, m.ptsUs);
-            o.onFrame(m.data, info, m.ptsUs, au);
-            gotFrame.resolve();
-          }
-          else if (m.type === "stat") h.stat(m.stat);
-          else if (m.type === "pong") h.clock.sample(m.pcUs, m.deviceUs, performance.now() * 1000);
-          else if (m.type === "done") { await stop(`the goggles ended the cast: ${m.reason}`); return; }
-        }
-      }
-    } catch (e) {
-      lost(`${transport}: ${(e as Error).message}`);
-    }
-  })();
-
-  /** The session up to `step`, or why it failed (the session is stopped then). */
-  const until = async <T>(step: Promise<T>, d: Deadline): Promise<T> => {
-    const r = await Promise.race([step, ended.promise, d.expired, cancelled]);
-    d.cancel();
-    if (typeof r !== "string") return r;
-    await stop(r);
-    throw new Error(r);
+/** Start (or join) the bridge for USB and wrap the panel host's video interface in a cast session. */
+export async function startPanelCast(o: PanelCastOptions): Promise<Cast> {
+  if (o.signal?.aborted) { o.health.end("the start was cancelled"); throw new Error("the start was cancelled"); }
+  try { await o.client.video.open(); }
+  catch (e) { o.health.end(e instanceof Error ? e.message : String(e)); throw e; }
+  const pipe: Pipe = {
+    send: (b) => o.client.video.send(b),
+    recv: () => o.client.video.recv(),
+    close: () => o.client.video.close(),
   };
-
-  send(ping(performance.now() * 1000));
-  send(hello(nonce, o.want));
-  const first = await until(gotInfo.promise, deadline(o.want.format === "nv12" ? NV12_INFO_MS : INFO_MS, `the Screen Cast bridge did not answer on the ${where}`));
-  // INFO then DONE is a refusal for any format: a frame, or the end, decides
-  await until(gotFrame.promise, deadline(FIRST_FRAME_MS, `no frame within ${FIRST_FRAME_MS / 1000} s`));
-  if (reader.skipped) o.onLog?.(`skipped ${reader.skipped} bytes of an earlier session`);
-  return { info: first, failed: () => failed, ended: ended.promise, stop };
+  const cancelled = cancelledBy(o.signal);
+  try {
+    const asking = (async () => {
+      let r: { alreadyRunning: boolean };
+      try { r = await o.client.launch(0, [], { replace: false }); }
+      catch (e) { throw await launchError(o.client, e); }
+      if (r.alreadyRunning) await requestBridge(o.client, "usb", o.onLog);
+      return r;
+    })();
+    if (await Promise.race([asking, cancelled]) === "cancelled" || o.signal?.aborted)
+      throw new Error("the start was cancelled");
+    return await startCast({ pipe, transport: "USB", want: o.want, health: o.health, onFrame: o.onFrame, onLog: o.onLog, signal: o.signal });
+  } catch (e) {
+    await pipe.close().catch(() => {});
+    o.health.end(e instanceof Error ? e.message : String(e));
+    throw e;
+  }
 }

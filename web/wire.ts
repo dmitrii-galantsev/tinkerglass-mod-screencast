@@ -1,4 +1,4 @@
-// Screen Cast's wire format (../bridge/bridge.h) for the web panel and `tg screencast`: records of
+// Screen Cast's wire format (../bridge/bridge.h) for the web panel, the viewer and `tg screencast`: records of
 // a 4-byte big-endian length and a payload that starts with a 4-byte tag.
 import { panelLimits } from "#tg/panel";
 

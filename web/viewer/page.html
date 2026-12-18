@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#000">
+<title>Screen Cast</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; color: #e8e8e8; font: 13px/1.35 system-ui, sans-serif; overflow: hidden; }
+  video { position: fixed; inset: 0; width: 100%; height: 100%; background: #000; object-fit: contain; }
+  canvas { position: fixed; inset: 0; width: 100%; height: 100%; background: #000; object-fit: contain; }
+  [hidden] { display: none !important; }
+  #card { position: fixed; inset: 0; background: #000; display: flex; flex-direction: column; justify-content: center; align-items: center;
+    padding: 24px; text-align: center; font-size: 15px; color: #bbb; }
+  #card .t { color: #fff; font-size: 18px; margin: 0 0 8px; }
+  #chip { position: fixed; left: 12px; bottom: calc(12px + env(safe-area-inset-bottom)); max-width: 80vw; padding: 5px 11px;
+    border-radius: 999px; background: #000c; color: #ccc; font-size: 12px; pointer-events: none; }
+  #chip[data-state="live"] { color: #8f8; }
+  #chip[data-state="ended"] { color: #f99; }
+  #stat { position: fixed; right: 12px; bottom: calc(12px + env(safe-area-inset-bottom)); color: #777; font-size: 11px;
+    font-variant-numeric: tabular-nums; pointer-events: none; }
+</style>
+</head>
+<body>
+<video id="video" muted playsinline autoplay disableRemotePlayback></video>
+<canvas id="canvas" hidden></canvas>
+<div id="card" hidden></div>
+<div id="chip" data-state="waiting">waiting</div>
+<div id="stat"></div>
+<script>/*VIEWER*/</script>
+</body>
+</html>

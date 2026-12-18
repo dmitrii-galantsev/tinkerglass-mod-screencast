@@ -1,0 +1,33 @@
+{
+  "$comment": "Screen Cast's own values (bridge/*.c, web/*); docs/mods.md \"A mod's own contract\". The platform contract keeps the shared listener defaults and protocol keys (contract/device.json: screencast_net, files.screencast_req, files.bridge_log, files.screencast_lock, limits.screencast_record_max). network_api copies the Network mod's interface, pinned by mod.json requires.network.",
+  "cast_net": {
+    "$comment": "Network listener caps and HTTP stream limits (bridge/fanout.c, bridge/http.c, bridge/screencast_bridge.c, web/Panel.svelte). client_slots connections get a thread whether or not they become viewers; viewers_max of them watch (TCP and HTTP together, USB is one more), and nv12_viewers_max of the drone source. A viewer more than viewer_lag_ms behind jumps to the newest key frame; the source stays open linger_ms after the last viewer; MemAvailable below mem_floor_mb refuses a new viewer. The HTTP listener is http_port, a request head over http_head_bytes or slower than http_head_ms is dropped.",
+    "client_slots": 8,
+    "viewers_max": 4,
+    "nv12_viewers_max": 2,
+    "viewer_lag_ms": 700,
+    "linger_ms": 2000,
+    "mem_floor_mb": 32,
+    "http_port": 47802,
+    "http_head_bytes": 2048,
+    "http_head_ms": 2000
+  },
+  "viewer": {
+    "$comment": "The phone viewer page assets/viewer.html, built from web/viewer/ by tg dev viewer --dir, must fit this many bytes; the bridge refuses a larger asset.",
+    "bytes": 131072
+  },
+  "panel": {
+    "$comment": "The bridge log the standalone panel reads to show the bridge's last reason when a launch fails; the platform contract's paths.run and files.bridge_log joined for run/screencast.",
+    "bridge_log": "/data/tinkerglass/run/screencast/bridge.log"
+  },
+  "network_api": {
+    "$comment": "Interface copied from the Network mod (mods/network/contract.json and the platform contract's network block), pinned by mod.json requires.network (Network 0.5.x). Screen Cast only reads the link with `network status` (state file network.state), running mods/network/bin/network with TG_RUN_DIR=run/<mod> and TG_CONFIG_FILE=config/<mod>.conf, and registers its HTTP listener in run/screencast/<portal_entry> for the portal. The Network mod's portal.probe_names are its own (it answers DNS for them).",
+    "portal_entry": "portal",
+    "mod": "network",
+    "bin": "mods/network/bin/network",
+    "config": "network.conf",
+    "hold_poll_ms": 1000,
+    "stop_wait_ms": 6000,
+    "up_ms": 90000
+  }
+}

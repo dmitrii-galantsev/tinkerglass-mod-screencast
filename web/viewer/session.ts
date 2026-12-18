@@ -1,0 +1,77 @@
+// The page's reconnect loop with its dependencies passed in, so a host test can drive it against
+// the test server with a fake clock: open, play until the stream ends, wait 1 s (then up to 5 s),
+// and poll /api/cast every 2 s until the bridge has something to play.
+import { retrySchedule, type CastInfo, type HttpCast } from "../httpcast.ts";
+
+export type ChipState = "waiting" | "live" | "ended";
+
+export interface SessionDeps {
+  open: () => Promise<HttpCast>;
+  /** plays one stream to its end and resolves with why */
+  play: (cast: HttpCast) => Promise<string>;
+  state: () => Promise<CastInfo>;
+  sleep: (ms: number) => Promise<void>;
+  /** false while the tab is hidden: the loop idles and holds no stream */
+  visible: () => boolean;
+  chip: (state: ChipState, words: string) => void;
+  now?: () => number;
+  /** true once the loop should stop for good */
+  stopped?: () => boolean;
+}
+
+export const POLL_MS = 2000;
+/** A stream that ended sooner than this was a refusal, not a session: the backoff keeps growing. */
+export const STABLE_MS = 3000;
+
+export async function keepPlaying(d: SessionDeps): Promise<void> {
+  let attempt = 0;
+  const now = d.now ?? (() => performance.now());
+  const done = () => d.stopped?.() ?? false;
+  while (!done()) {
+    if (!d.visible()) { await d.sleep(500); continue; }
+    d.chip("waiting", attempt ? "reconnecting" : "connecting");
+    try {
+      const cast = await d.open();
+      const began = now();
+      const why = await d.play(cast);
+      if (now() - began >= STABLE_MS) attempt = 0;
+      d.chip("ended", why);
+    } catch (e) {
+      d.chip("ended", (e as Error).message);
+    }
+    if (done()) break;
+    const wait = retrySchedule(attempt++);
+    d.chip("waiting", `again in ${Math.round(wait / 1000)} s`);
+    await d.sleep(wait);
+    while (!done() && d.visible()) {
+      const live = await d.state().then((s) => s.state === "live", () => false);
+      if (live) break;
+      d.chip("waiting", "waiting for the goggles");
+      await d.sleep(POLL_MS);
+    }
+  }
+}
+
+/** No picture this long after the stream opened ends the session... */
+export const FIRST_PICTURE_MS = 10_000;
+/** ...and neither does a picture that stopped moving for this long, so the chip never says live over a frozen frame. */
+export const FROZEN_MS = 6000;
+
+/** Fed the position of the shown picture on every check; says why the session should end, or null. */
+export class Watchdog {
+  private last: number | null = null;
+  private since: number;
+  private readonly now: () => number;
+
+  constructor(now: () => number) {
+    this.now = now;
+    this.since = now();
+  }
+
+  check(position: number | null): string | null {
+    const t = this.now();
+    if (position === null) return t - this.since >= FIRST_PICTURE_MS ? "no picture" : null;
+    if (position !== this.last) { this.last = position; this.since = t; return null; }
+    return t - this.since >= FROZEN_MS ? "the picture stopped" : null;
+  }
+}
