@@ -73,13 +73,14 @@
     "switch_why": "switching to"
   },
   "analog_api": {
-    "$comment": "Interface copied from the Analog mod's contract.json \"cast\" (view/cast.c; Analog 0.6.0+tg.8); pinned by mod.json requires.analog if present. run_dir and socket are under the run root (contract/device.json paths.run): Screen Cast connects, receives the frame ring as one memfd (SCM_RIGHTS), and reads clean NV12 frames (no UI, HUD or menu) published at most fps a second.",
+    "$comment": "Interface copied from the Analog mod's contract.json \"cast\" (view/cast.c; Analog 0.6.0+tg.11); pinned by mod.json requires.analog if present. run_dir and socket are under the run root (contract/device.json paths.run): Screen Cast connects, receives the frame ring as one memfd (SCM_RIGHTS), and reads clean NV12 frames (no UI, HUD or menu) published at most fps a second, or every field at fps_high when the viewer sends that byte. The header's fps is the highest rate the Analog can publish.",
     "run_dir": "analog",
     "socket": "cast.sock",
     "magic": 1413956401,
     "version": 1,
     "slots": 3,
     "fps": 30,
+    "fps_high": 60,
     "max_dim": 480
   }
 }
