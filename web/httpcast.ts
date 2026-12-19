@@ -10,6 +10,8 @@ export interface CastInfo {
   wire: number;
   state: "idle" | "live";
   source: "h264" | "nv12" | "mjpeg" | null;
+  /** the codec viewers get now */
+  codec?: "h264" | "jpeg" | "nv12" | null;
   /** what is cast: the goggles' screen (liveview), the drone's camera, or the Analog mod's picture */
   picture?: "liveview" | "drone" | "analog" | null;
   w: number;

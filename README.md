@@ -256,7 +256,16 @@ at 640x480 (4:3) or 640x360 (16:9), as baseline JPEG frames (`bridge/jpeg.c`; IN
   socket is full drops the frame and resumes at the next key frame (as the liveview's viewers do, at the
   liveview's one a second). In the browser it plays like the liveview: WebCodecs where the page is a
   secure context, else MediaSource with one frame per fragment for pictures up to 1280x720.
-  Not wired yet: the client of DJI's encoder library.
+  The encoder runs in `screencast_h264hw` (`bridge/venc.c`), which owns the session: when it ends, also
+  by SIGKILL, the kernel frees the core for DJI. One that fails ends the source; the next source starts
+  another, up to `h264.tries` per bridge run.
+- **Which codec**: `/cast/stream?codec=jpeg|h264` (JPEG when absent); `/api/cast`'s `codec` says what
+  viewers get. Pages with WebCodecs ask for H.264. The plain-HTTP page starts with JPEG, which plays with
+  less delay than MediaSource adds, and asks for H.264 for the rest of its session once the source offered
+  `h264.switch_fps` frames per second for `h264.switch_ms` and fewer reached it (a slow picture such as
+  snow does not count). A viewer that asks for H.264 ends a JPEG analog source with `h264.switch_why`;
+  its viewers come back at once and get H.264. A source that was asked for H.264 and runs JPEG is never
+  restarted, so it cannot flap. The page's corner shows the codec.
 
 ## Phones in the browser
 

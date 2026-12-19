@@ -10,6 +10,7 @@ import { PIXFMT, type Stat } from "../wire.ts";
 import { BATCH_FRAMES, Fragments } from "./fragments.ts";
 import { avcC, codecOfAvcC, LEVEL_1080P, patchAvcCLevel, patchInitLevel } from "./fmp4.ts";
 import { ClockSync, latencyMs } from "./latency.ts";
+import { CodecSwitch, endedForSwitch, SWITCH_WHY } from "./codecswitch.ts";
 import { MsePlayer, NO_MEDIA_SOURCE, sourceKind } from "./mse.ts";
 import { keepPlaying, Watchdog, type ChipState } from "./session.ts";
 
@@ -114,6 +115,10 @@ export function main(): void {
   });
 
   const sync = new ClockSync();
+  // WebCodecs plays H.264 at once; the plain-HTTP page starts with JPEG and switches when the link can't carry it
+  const codecSwitch = new CodecSwitch(webCodecs ? "h264" : "jpeg");
+  let playing: HttpCast | null = null;
+  let codecWord = "";
   let mbit = "";
   let viewers = "";
   let delay = "";
@@ -121,7 +126,7 @@ export function main(): void {
   let shownCount = 0;
   let shownSince = performance.now();
   let videoFrames = 0;
-  const redraw = () => text(statLine, [viewers, fps, mbit, delay].filter(Boolean).join("  "));
+  const redraw = () => text(statLine, [viewers, codecWord, fps, mbit, delay].filter(Boolean).join("  "));
   const showStat = (s: Stat) => {
     const now = performance.now();
     let n = shownCount;
@@ -136,6 +141,7 @@ export function main(): void {
     shownSince = now;
     mbit = `${((s.bytes * 8) / 1e6 / (s.intervalMs / 1000)).toFixed(1)} Mbit/s`;
     redraw();
+    if (playing && codecSwitch.observe(s, playing.info.pixfmt, now)) void playing.stop(SWITCH_WHY);
   };
   const showCast = (c: CastInfo) => { viewers = c.viewers === 1 ? "1 viewer" : `${c.viewers} viewers`; redraw(); };
 
@@ -153,6 +159,8 @@ export function main(): void {
   /** Plays one stream to its end; resolves with why. */
   const play = async (cast: HttpCast): Promise<string> => {
     current = cast;
+    playing = cast;
+    codecWord = cast.info.pixfmt === PIXFMT.MJPEG ? "JPEG" : "H.264";
     let shownPts: () => number | null = () => null;
     let output: { close: () => void };
     let shownNow = false;
@@ -224,20 +232,22 @@ export function main(): void {
       if (flush) clearInterval(flush);
       output.close();
       current = null;
+      playing = null;
+      codecWord = "";
       delay = "";
       redraw();
     }
   };
 
   void keepPlaying({
-    // H.264 where WebCodecs decodes it at once; on the plain-HTTP page MediaSource would add 0.3 s or more
-    open: () => openHttpCast({ source: "auto", codec: webCodecs ? "h264" : "jpeg" }),
+    open: () => openHttpCast({ source: "auto", codec: codecSwitch.codec }),
     play,
     state: () => castState(),
     sleep: (ms) => new Promise((ok) => setTimeout(ok, ms)),
     visible: () => visible,
     chip: setChip,
     stopped: () => fatal,
+    again: endedForSwitch,
   });
 }
 

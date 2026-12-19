@@ -1,0 +1,117 @@
+// The plain-HTTP page's codec switch (web/viewer/codecswitch.ts): JPEG until the link, not the
+// picture, holds it below switch_fps for switch_ms, then H.264 for the rest of the page's session;
+// and the reconnect loop coming back at once after a switch (web/viewer/session.ts).
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import type { HttpCast } from "../web/httpcast.ts";
+import { CodecSwitch, endedForSwitch, SWITCH_FPS, SWITCH_MS, SWITCH_WHY } from "../web/viewer/codecswitch.ts";
+import { AGAIN_MAX, keepPlaying } from "../web/viewer/session.ts";
+import { PIXFMT, type Stat } from "../web/wire.ts";
+
+/** one second's STAT: frames the bridge encoded, skipped and sent to this page */
+function stat(encoded: number, skipped: number, sent: number, intervalMs = 1000): Stat {
+  return {
+    deviceUs: 0, intervalMs, inFrames: encoded, sent, dropped: skipped, queue: 0, bytes: sent * 10_000,
+    minFrame: 0, maxFrame: 0, keys: sent, lagUs: 0, writeMaxUs: 0,
+  } as Stat;
+}
+
+/** feeds one STAT a second from t (ms) on; the second at which it switched, or null */
+function run(sw: CodecSwitch, seconds: Stat[], pixfmt: number = PIXFMT.MJPEG, t0 = 0): number | null {
+  let t = t0;
+  for (const [i, s] of seconds.entries()) {
+    t += s.intervalMs;
+    if (sw.observe(s, pixfmt, t)) return i + 1;
+  }
+  return null;
+}
+
+test("the contract's switch: 20 fps for 5 s", () => {
+  assert.equal(SWITCH_FPS, 20);
+  assert.equal(SWITCH_MS, 5000);
+  assert.equal(SWITCH_WHY, "switching to H.264");
+});
+
+test("a link that holds 30 fps of a 30 fps picture never switches", () => {
+  const sw = new CodecSwitch();
+  assert.equal(run(sw, Array(60).fill(stat(30, 0, 30))), null);
+  assert.equal(sw.codec, "jpeg");
+});
+
+test("a link that carries 12 of 30 fps switches to H.264 after 5 s, not before", () => {
+  const sw = new CodecSwitch();
+  assert.equal(run(sw, Array(4).fill(stat(12, 18, 12))), null, "4 s is not enough");
+  assert.equal(sw.observe(stat(12, 18, 12), PIXFMT.MJPEG, 5000), true, "the 5th low second switches");
+  assert.equal(sw.codec, "h264");
+});
+
+test("frames the page's socket dropped count as low too", () => {
+  const sw = new CodecSwitch();
+  assert.equal(run(sw, Array(10).fill(stat(30, 0, 15))), 5);
+});
+
+test("a slow picture (snow, 11 fps from the source) is not the link's fault: no switch", () => {
+  const sw = new CodecSwitch();
+  assert.equal(run(sw, Array(60).fill(stat(11, 0, 11))), null);
+  assert.equal(sw.codec, "jpeg");
+});
+
+test("one good second restarts the 5 s window", () => {
+  const sw = new CodecSwitch();
+  const seconds = [...Array(4).fill(stat(12, 18, 12)), stat(25, 0, 25), ...Array(4).fill(stat(12, 18, 12))];
+  assert.equal(run(sw, seconds), null);
+  assert.equal(sw.observe(stat(12, 18, 12), PIXFMT.MJPEG, 10_000), true, "5 low seconds after the good one");
+});
+
+test("an H.264 stream (the liveview, or a source already switched) never starts the window", () => {
+  const sw = new CodecSwitch();
+  assert.equal(run(sw, Array(10).fill(stat(12, 18, 12)), PIXFMT.H264), null);
+  assert.equal(sw.codec, "jpeg");
+  assert.equal(run(sw, [...Array(3).fill(stat(12, 18, 12))], PIXFMT.MJPEG, 0), null);
+  assert.equal(sw.observe(stat(12, 18, 12), PIXFMT.H264, 4000), false, "a stream of another codec resets it");
+  assert.equal(run(sw, Array(4).fill(stat(12, 18, 12)), PIXFMT.MJPEG, 4000), null);
+});
+
+test("once on H.264 the page never goes back, whatever the link does (no flapping)", () => {
+  const sw = new CodecSwitch();
+  assert.equal(run(sw, Array(5).fill(stat(10, 20, 10))), 5);
+  // the bridge could still serve JPEG (another page's source); the page keeps asking for H.264
+  assert.equal(run(sw, [...Array(30).fill(stat(30, 0, 30)), ...Array(30).fill(stat(10, 20, 10))]), null);
+  assert.equal(sw.codec, "h264");
+});
+
+test("a page with WebCodecs starts on H.264 and stays", () => {
+  const sw = new CodecSwitch("h264");
+  assert.equal(run(sw, Array(10).fill(stat(10, 20, 10))), null);
+  assert.equal(sw.codec, "h264");
+});
+
+test("the reasons a switch ends a stream with, the page's own and the bridge's", () => {
+  assert.equal(endedForSwitch(SWITCH_WHY), true);
+  assert.equal(endedForSwitch(`the goggles ended the cast: ${SWITCH_WHY}`), true);
+  assert.equal(endedForSwitch("the stream ended"), false);
+  assert.equal(endedForSwitch("analog: the H.264 encoder stopped"), false);
+});
+
+test("after a switch the page opens again at once; a bridge that keeps refusing gets the backoff", async () => {
+  const opens: number[] = [];
+  const sleeps: number[] = [];
+  const reasons = [SWITCH_WHY, `the goggles ended the cast: ${SWITCH_WHY}`, SWITCH_WHY, SWITCH_WHY, "the stream ended"];
+  let clock = 0;
+  let i = 0;
+  await keepPlaying({
+    open: async () => { opens.push(clock); return {} as HttpCast; },
+    play: async () => reasons[i++],
+    state: async () => ({ state: "live" }) as never,
+    sleep: async (ms) => { sleeps.push(ms); clock += ms; },
+    now: () => clock,
+    visible: () => true,
+    chip: () => {},
+    stopped: () => i >= reasons.length,
+    again: endedForSwitch,
+  });
+  assert.equal(AGAIN_MAX, 3);
+  assert.equal(opens.length, 5);
+  assert.deepEqual(opens.slice(0, 4), [0, 0, 0, 0], "three switches in a row come back without a wait");
+  assert.deepEqual(sleeps, [1000], "the fourth in a row waits like any other end");
+});

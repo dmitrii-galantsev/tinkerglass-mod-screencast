@@ -17,29 +17,41 @@ export interface SessionDeps {
   now?: () => number;
   /** true once the loop should stop for good */
   stopped?: () => boolean;
+  /** true for an end after which the page opens again at once: no wait, no polling */
+  again?: (why: string) => boolean;
 }
 
 export const POLL_MS = 2000;
 /** A stream that ended sooner than this was a refusal, not a session: the backoff keeps growing. */
 export const STABLE_MS = 3000;
+/** at most this many reconnects in a row skip the wait (a bridge that keeps refusing gets the backoff) */
+export const AGAIN_MAX = 3;
 
 export async function keepPlaying(d: SessionDeps): Promise<void> {
   let attempt = 0;
+  let quick = 0;
   const now = d.now ?? (() => performance.now());
   const done = () => d.stopped?.() ?? false;
   while (!done()) {
     if (!d.visible()) { await d.sleep(500); continue; }
     d.chip("waiting", attempt ? "reconnecting" : "connecting");
+    let why = "";
     try {
       const cast = await d.open();
       const began = now();
-      const why = await d.play(cast);
+      why = await d.play(cast);
       if (now() - began >= STABLE_MS) attempt = 0;
       d.chip("ended", why);
     } catch (e) {
-      d.chip("ended", (e as Error).message);
+      why = (e as Error).message;
+      d.chip("ended", why);
     }
     if (done()) break;
+    if (d.again?.(why) && quick < AGAIN_MAX) {
+      quick++;
+      continue;
+    }
+    quick = 0;
     const wait = retrySchedule(attempt++);
     d.chip("waiting", `again in ${Math.round(wait / 1000)} s`);
     await d.sleep(wait);
