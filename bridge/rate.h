@@ -19,6 +19,16 @@ typedef struct {
  * any thread; the source lowers its bitrate at its next frame. */
 void rate_link_congested(void);
 
+/* One viewer's round trips (TCP_INFO's smoothed RTT and its variation), read every link_check_ms. */
+typedef struct {
+    uint32_t best_us, best_prev_us; /* the best of this half-window and of the one before */
+    uint64_t window_us;             /* when this half-window began */
+} rtt_watch_t;
+void rtt_watch_init(rtt_watch_t *w);
+/* 1 when this round trip shows queueing: above the best of the last rtt_window_ms by more than the
+ * slack, rtt_slack_ms or rtt_var_mult times rttvar, whichever is larger. */
+int  rtt_queued(rtt_watch_t *w, uint64_t now_us, uint32_t rtt_us, uint32_t rttvar_us);
+
 void rate_init(rate_t *r, uint64_t now_us);
 /* Follows the viewers' links (rate_link_congested) into r->kbps; rate_admit does it too. */
 void rate_link(rate_t *r, uint64_t now_us);

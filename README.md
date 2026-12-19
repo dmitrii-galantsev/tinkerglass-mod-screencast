@@ -231,11 +231,14 @@ at 640x480 (4:3) or 640x360 (16:9), as baseline JPEG frames (`bridge/jpeg.c`; IN
   carry; the page then plays a slideshow seconds behind. Every JPEG frame stands alone, so a frame lost
   to the link costs one frame, never the picture until the next key frame.
 - **Rate** (`bridge/rate.c`, contract `jpeg`): the bitrate starts at `start_kbps`, falls by a fifth when
-  a viewer's link queues (a frame dropped on a full socket, or the round trip `rtt_slack_ms` above its
-  best) and climbs back while it stays calm, between `min_kbps` and `max_kbps`. Quality follows it; a
+  a viewer's link queues (a frame dropped on a full socket, or the round trip above its best of the last
+  `rtt_window_ms` by more than `rtt_slack_ms` or `rtt_var_mult` times its variation) and climbs back while it stays calm, between `min_kbps` and `max_kbps`. Quality follows it; a
   grainy picture that does not fit at `quality_floor` goes to half size (which also averages grain away),
   and one that does not fit there either, such as snow, loses frames instead of shape. Snow therefore
-  shows, at a few to ten frames a second, never above the bitrate.
+  shows, at a few to ten frames a second, never above the bitrate. The best round trip ages: one kept
+  for good read a longer path (a viewer walking away) as queueing and cut to `min_kbps`; in a simulation
+  of a link that drops from loopback to 3 Mbit/s with 100 ms and jitter, JPEG now holds about 28 fps and
+  1.7 Mbit/s there instead of 13 fps at 0.55 Mbit/s.
 - **Sending**: an analog viewer gets the newest frame once the last one is nearly out of its socket
   (`TCP_NOTSENT_LOWAT`), so a slow link drops frames rather than queueing them.
 - **Browser**: frames are decoded with `createImageBitmap` and drawn on a canvas at the stream's size

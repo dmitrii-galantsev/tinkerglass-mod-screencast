@@ -371,9 +371,9 @@ static void finish_stream(io_t *io, const char *end) {
     io_done(io, end);
 }
 
-/* Queueing in the link shows as round trips above the best one seen; the analog source then lowers its
- * bitrate (rate.c). Checked every link_check_ms. */
-typedef struct { uint64_t next_us; uint32_t min_rtt_us; } link_watch_t;
+/* Queueing in the link shows as round trips above the recent best (rtt_queued); the analog source then
+ * lowers its bitrate (rate.c). Checked every link_check_ms. */
+typedef struct { uint64_t next_us; rtt_watch_t rtt; } link_watch_t;
 
 static void link_watch(link_watch_t *w, int fd) {
     const uint64_t now = now_us();
@@ -382,8 +382,7 @@ static void link_watch(link_watch_t *w, int fd) {
     struct tcp_info ti;
     socklen_t n = sizeof ti;
     if (getsockopt(fd, IPPROTO_TCP, TCP_INFO, &ti, &n) < 0 || !ti.tcpi_rtt) return;
-    if (ti.tcpi_rtt < w->min_rtt_us) w->min_rtt_us = ti.tcpi_rtt;
-    if (ti.tcpi_rtt > w->min_rtt_us + TG_JPEG_RTT_SLACK_MS * 1000u) rate_link_congested();
+    if (rtt_queued(&w->rtt, now, ti.tcpi_rtt, ti.tcpi_rttvar)) rate_link_congested();
 }
 
 /* GET /cast/stream: INFO, the same FRAM and STAT records as the wire, DONE when this viewer ends.
@@ -426,7 +425,8 @@ static void stream_session(io_t *io, const char *peer, uint32_t nonce, const cha
     /* JPEG frames stand alone: a viewer always gets the newest. H.264 frames need the ones before: a
      * frame dropped for a full socket sends this viewer on to the next key frame. */
     const int independent = pixfmt == SCREENCAST_PIXFMT_MJPEG;
-    link_watch_t lw = { 0, UINT32_MAX };
+    link_watch_t lw = { 0, { 0, 0, 0 } };
+    rtt_watch_init(&lw.rtt);
     while (!stopping()) {
         link_watch(&lw, io->fd);
         cast_counters(v, &cnt);

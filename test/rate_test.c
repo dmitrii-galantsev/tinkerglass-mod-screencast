@@ -61,6 +61,36 @@ int main(void) {
     run_t up = run(&r, &t, 10, 6000, 1000, 0);
     printf("calm again: %d kbit/s\n", up.kbps);
     assert(up.kbps > c.kbps);
+
+    /* the round trips that read as queueing (rtt_queued), every link_check_ms as http.c reads them */
+    rtt_watch_t w;
+    rtt_watch_init(&w);
+    uint64_t now = 1000000;
+    const uint64_t step = TG_JPEG_LINK_CHECK_MS * 1000u;
+    /* a fast path, then a longer one (measured in the 3 Mbit/s simulation: 117 to 151 ms, rttvar 14 to
+     * 20 ms): queueing for one window at most while the old best ages out, then none */
+    int cuts = 0, late_cuts = 0;
+    for (int i = 0; i < 20; i++, now += step) cuts += rtt_queued(&w, now, 2000, 500);
+    assert(cuts == 0);
+    for (int i = 0; i < 60; i++, now += step) {
+        const uint32_t rtt = 117000u + (uint32_t)(i * 7919 % 35) * 1000u;
+        const int q = rtt_queued(&w, now, rtt, 14000u + (uint32_t)(i % 7) * 1000u);
+        cuts += q;
+        if ((uint64_t)i * step >= (uint64_t)TG_JPEG_RTT_WINDOW_MS * 1000u) late_cuts += q;
+    }
+    printf("longer path: %d queueing reads, %d after rtt_window_ms\n", cuts, late_cuts);
+    assert(cuts <= TG_JPEG_RTT_WINDOW_MS / TG_JPEG_LINK_CHECK_MS && late_cuts == 0);
+    /* a real queue on that path: the round trip past its best by more than the slack (the larger of
+     * rtt_slack_ms and rtt_var_mult x rttvar) */
+    uint32_t slack = TG_JPEG_RTT_SLACK_MS * 1000u;
+    if (15000u * TG_JPEG_RTT_VAR_MULT > slack) slack = 15000u * TG_JPEG_RTT_VAR_MULT;
+    assert(rtt_queued(&w, now, 117000u + slack + 20000u, 15000u));
+    /* a jittery link: 4 x rttvar is the slack, so jitter is not queueing... */
+    assert(!rtt_queued(&w, now, 117000u + 100000u, 30000u));
+    /* ...but a round trip well past it is */
+    assert(rtt_queued(&w, now, 117000u + 130000u, 30000u));
+    /* no sample yet (rtt 0) says nothing */
+    assert(!rtt_queued(&w, now, 0, 0));
     puts("ok");
     return 0;
 }
