@@ -14,7 +14,7 @@
 /* the bridge config key of the port (mod.json `config.http_port`) */
 #define TG_HTTP_CONF_KEY "http_port"
 /* mod.json `version`: the contract has no key for it */
-#define TG_HTTP_APP_VERSION "0.5.2"
+#define TG_HTTP_APP_VERSION "0.6.0"
 
 /* Register the listener with the bridge (bridge_listen) and follow where it is bound
  * (bridge_listen_watch): run/screencast/portal names the bound port while there is one. Call it
