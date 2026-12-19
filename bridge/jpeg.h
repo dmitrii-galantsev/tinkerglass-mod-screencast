@@ -6,8 +6,8 @@
 #include <stdint.h>
 
 /* Encodes w x h NV12 (y: w*h bytes at y_stride, uv: interleaved at uv_stride, h/2 rows) as a
- * baseline JPEG file (quality 1..100), into out (cap bytes). Returns the file size, or -1 when
- * the output does not fit or the arguments are unusable. */
+ * baseline JPEG file (quality 1..90; higher is taken as 90), into out (cap bytes). Returns the file
+ * size, or -1 when the output does not fit or the arguments are unusable. */
 long jpeg_encode_nv12(const uint8_t *y, int y_stride, const uint8_t *uv, int uv_stride, int w, int h, int quality,
                       uint8_t *out, size_t cap);
 #endif
