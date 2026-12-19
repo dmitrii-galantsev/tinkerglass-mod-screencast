@@ -48,6 +48,10 @@ export interface HttpCastOptions {
   source?: "auto" | "analog" | "h264";
   /** the analog picture's codec: JPEG (the default) or H.264, which needs a decoder for it */
   codec?: "jpeg" | "h264";
+  /** the codec was picked by hand: the bridge moves the source to it (unless another viewer picked first) */
+  pick?: boolean;
+  /** the analog picture's frame rate: 30 (the default) or 60 */
+  fps?: 30 | 60;
   signal?: AbortSignal;
   onInfo?: (info: Info) => void;
   onFrame?: (data: Uint8Array, ptsUs: number, seq: number) => void;
@@ -128,7 +132,12 @@ export async function openHttpCast(o: HttpCastOptions = {}): Promise<HttpCast> {
   const drain = async () => {
     let response: Response;
     try {
-      const src = (o.source ? `&src=${o.source}` : "") + (o.codec ? `&codec=${o.codec}` : "");
+      const q = new URLSearchParams();
+      if (o.source) q.set("src", o.source);
+      if (o.codec) q.set("codec", o.codec);
+      if (o.codec && o.pick) q.set("pick", "1");
+      if (o.fps) q.set("fps", String(o.fps));
+      const src = q.size ? `&${q}` : "";
       response = await f(`${base}/cast/stream?nonce=${nonce}${src}`, { ...o.init, signal, cache: "no-store" });
     } catch (e) {
       return fail(`the stream did not open: ${(e as Error).message}`);

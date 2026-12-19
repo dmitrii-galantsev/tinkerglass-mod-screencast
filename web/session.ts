@@ -28,6 +28,10 @@ export interface SessionOpenOptions {
   health: Health;
   onFrame: (data: Uint8Array, ptsUs: number, au: AccessUnit | null) => void;
   onLog?: (line: string) => void;
+  /** the analog picture over HTTP: as SessionOptions */
+  codec?: "jpeg" | "h264";
+  pick?: boolean;
+  fps?: 30 | 60;
 }
 
 export type SessionOpen = (transport: SessionTransport, options: SessionOpenOptions) => Promise<SessionStream>;
@@ -54,6 +58,11 @@ export interface SessionOptions {
   pollMs?: number | null;
   onChange?: (state: SessionState) => void;
   log?: (line: string) => void;
+  /** the analog picture's codec over HTTP (default H.264 where WebCodecs decodes it, else JPEG); pick: picked
+   * by hand, so the bridge moves the source to it (contract h264); fps: 30 or 60 (the default) */
+  codec?: "jpeg" | "h264";
+  pick?: boolean;
+  fps?: 30 | 60;
 }
 
 async function defaultOpen(transport: SessionTransport, o: SessionOpenOptions): Promise<SessionStream> {
@@ -70,7 +79,9 @@ async function defaultOpen(transport: SessionTransport, o: SessionOpenOptions): 
     base: transport.base,
     source: "auto",
     // the app decodes H.264 with WebCodecs (a secure context): the analog picture at full size
-    codec: canDecodeH264() ? "h264" : "jpeg",
+    codec: o.codec ?? (canDecodeH264() ? "h264" : "jpeg"),
+    pick: o.pick,
+    fps: o.fps ?? 60,
     init: { targetAddressSpace: "local" },
     signal: o.signal,
     onLog: o.onLog,
@@ -182,6 +193,9 @@ export class CastSession {
           void player?.push(data, ptsUs, au);
         },
         onLog: this.options.log,
+        codec: this.options.codec,
+        pick: this.options.pick,
+        fps: this.options.fps,
       });
       if (!this.live(my)) { await started.stop("page left").catch(() => {}); return; }
       this.pending = null;

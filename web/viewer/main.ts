@@ -10,7 +10,9 @@ import { PIXFMT, type Stat } from "../wire.ts";
 import { BATCH_FRAMES, Fragments } from "./fragments.ts";
 import { avcC, codecOfAvcC, LEVEL_1080P, patchAvcCLevel, patchInitLevel } from "./fmp4.ts";
 import { ClockSync, latencyMs } from "./latency.ts";
-import { CodecSwitch, endedForSwitch, SWITCH_WHY } from "./codecswitch.ts";
+import { CodecSwitch, endedForSwitch, FpsFallback, observeAutomatic, SWITCH_WHY } from "./codecswitch.ts";
+import { addControls } from "./controls.ts";
+import { loadPrefs, pageStore, savePrefs, streamRequest } from "./prefs.ts";
 import { MsePlayer, NO_MEDIA_SOURCE, sourceKind } from "./mse.ts";
 import { keepPlaying, Watchdog, type ChipState } from "./session.ts";
 
@@ -115,8 +117,12 @@ export function main(): void {
   });
 
   const sync = new ClockSync();
-  // WebCodecs plays H.264 at once; the plain-HTTP page starts with JPEG and switches when the link can't carry it
+  // WebCodecs plays H.264 at once; the plain-HTTP page starts with JPEG and switches when the link can't
+  // carry it, and from 60 fps to 30 the same way; a pick made on the page overrides either
+  const store = pageStore();
+  const prefs = loadPrefs(store);
   const codecSwitch = new CodecSwitch(webCodecs ? "h264" : "jpeg");
+  const fpsFallback = new FpsFallback();
   let playing: HttpCast | null = null;
   let codecWord = "";
   let mbit = "";
@@ -141,7 +147,10 @@ export function main(): void {
     shownSince = now;
     mbit = `${((s.bytes * 8) / 1e6 / (s.intervalMs / 1000)).toFixed(1)} Mbit/s`;
     redraw();
-    if (playing && codecSwitch.observe(s, playing.info.pixfmt, now)) void playing.stop(SWITCH_WHY);
+    if (!playing) return;
+    const pixfmt = playing.info.pixfmt;
+    const automatic = observeAutomatic(codecSwitch, fpsFallback, prefs, s, pixfmt, now, playing.info.fps);
+    if (automatic) void playing.stop(`${SWITCH_WHY} ${automatic}`);
   };
   const showCast = (c: CastInfo) => { viewers = c.viewers === 1 ? "1 viewer" : `${c.viewers} viewers`; redraw(); };
 
@@ -160,7 +169,7 @@ export function main(): void {
   const play = async (cast: HttpCast): Promise<string> => {
     current = cast;
     playing = cast;
-    codecWord = cast.info.pixfmt === PIXFMT.MJPEG ? "JPEG" : "H.264";
+    codecWord = `${cast.info.pixfmt === PIXFMT.MJPEG ? "JPEG" : "H.264"} ${cast.info.fps}`;
     let shownPts: () => number | null = () => null;
     let output: { close: () => void };
     let shownNow = false;
@@ -239,8 +248,13 @@ export function main(): void {
     }
   };
 
+  addControls(prefs, (p) => {
+    savePrefs(store, p);
+    void current?.stop(`${SWITCH_WHY} the picked settings`);
+  });
+
   void keepPlaying({
-    open: () => openHttpCast({ source: "auto", codec: codecSwitch.codec }),
+    open: () => openHttpCast({ source: "auto", ...streamRequest(prefs, { codec: codecSwitch.codec, fps: fpsFallback.fps }) }),
     play,
     state: () => castState(),
     sleep: (ms) => new Promise((ok) => setTimeout(ok, ms)),

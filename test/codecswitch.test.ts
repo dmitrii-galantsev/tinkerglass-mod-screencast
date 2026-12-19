@@ -4,7 +4,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { HttpCast } from "../web/httpcast.ts";
-import { CodecSwitch, endedForSwitch, SWITCH_FPS, SWITCH_MS, SWITCH_WHY } from "../web/viewer/codecswitch.ts";
+import { CodecSwitch, endedForSwitch, FPS_FALLBACK, FpsFallback, observeAutomatic, SWITCH_FPS, SWITCH_MS, SWITCH_WHY } from "../web/viewer/codecswitch.ts";
+import { CODEC_KEY, FPS_KEY, loadPrefs, savePrefs, streamRequest, type Prefs } from "../web/viewer/prefs.ts";
 import { AGAIN_MAX, keepPlaying } from "../web/viewer/session.ts";
 import { PIXFMT, type Stat } from "../web/wire.ts";
 
@@ -17,7 +18,7 @@ function stat(encoded: number, skipped: number, sent: number, intervalMs = 1000)
 }
 
 /** feeds one STAT a second from t (ms) on; the second at which it switched, or null */
-function run(sw: CodecSwitch, seconds: Stat[], pixfmt: number = PIXFMT.MJPEG, t0 = 0): number | null {
+function run(sw: { observe(s: Stat, pixfmt: number, t: number): boolean }, seconds: Stat[], pixfmt: number = PIXFMT.MJPEG, t0 = 0): number | null {
   let t = t0;
   for (const [i, s] of seconds.entries()) {
     t += s.intervalMs;
@@ -29,7 +30,8 @@ function run(sw: CodecSwitch, seconds: Stat[], pixfmt: number = PIXFMT.MJPEG, t0
 test("the contract's switch: 20 fps for 5 s", () => {
   assert.equal(SWITCH_FPS, 20);
   assert.equal(SWITCH_MS, 5000);
-  assert.equal(SWITCH_WHY, "switching to H.264");
+  assert.equal(SWITCH_WHY, "switching to");
+  assert.equal(FPS_FALLBACK, 48);
 });
 
 test("a link that holds 30 fps of a 30 fps picture never switches", () => {
@@ -87,8 +89,9 @@ test("a page with WebCodecs starts on H.264 and stays", () => {
 });
 
 test("the reasons a switch ends a stream with, the page's own and the bridge's", () => {
-  assert.equal(endedForSwitch(SWITCH_WHY), true);
-  assert.equal(endedForSwitch(`the goggles ended the cast: ${SWITCH_WHY}`), true);
+  assert.equal(endedForSwitch(`${SWITCH_WHY} H.264`), true);
+  assert.equal(endedForSwitch(`the goggles ended the cast: ${SWITCH_WHY} 60 fps`), true);
+  assert.equal(endedForSwitch(`${SWITCH_WHY} the picked settings`), true);
   assert.equal(endedForSwitch("the stream ended"), false);
   assert.equal(endedForSwitch("analog: the H.264 encoder stopped"), false);
 });
@@ -96,7 +99,8 @@ test("the reasons a switch ends a stream with, the page's own and the bridge's",
 test("after a switch the page opens again at once; a bridge that keeps refusing gets the backoff", async () => {
   const opens: number[] = [];
   const sleeps: number[] = [];
-  const reasons = [SWITCH_WHY, `the goggles ended the cast: ${SWITCH_WHY}`, SWITCH_WHY, SWITCH_WHY, "the stream ended"];
+  const sw = `${SWITCH_WHY} H.264`;
+  const reasons = [sw, `the goggles ended the cast: ${SWITCH_WHY} JPEG`, sw, sw, "the stream ended"];
   let clock = 0;
   let i = 0;
   await keepPlaying({
@@ -114,4 +118,82 @@ test("after a switch the page opens again at once; a bridge that keeps refusing 
   assert.equal(opens.length, 5);
   assert.deepEqual(opens.slice(0, 4), [0, 0, 0, 0], "three switches in a row come back without a wait");
   assert.deepEqual(sleeps, [1000], "the fourth in a row waits like any other end");
+});
+
+test("60 fps falls back to 30 once a JPEG link delivers fewer than 48 of the 60 offered for 5 s, and never goes back", () => {
+  const fb = new FpsFallback();
+  assert.equal(fb.fps, 60);
+  assert.equal(run(fb, Array(60).fill(stat(60, 0, 58))), null, "a link that holds 58 of 60 stays at 60");
+  assert.equal(run(fb, Array(4).fill(stat(40, 20, 40))), null);
+  assert.equal(fb.observe(stat(40, 20, 40), PIXFMT.MJPEG, 5000), true);
+  assert.equal(fb.fps, 30);
+  assert.equal(run(fb, Array(60).fill(stat(30, 0, 30))), null, "at 30 it does not look again");
+  assert.equal(fb.fps, 30);
+});
+
+test("a 30 fps picture (Analog before 60 fps, snow) does not make 60 fall back; H.264 holds its bitrate at 60", () => {
+  const fb = new FpsFallback();
+  assert.equal(run(fb, Array(30).fill(stat(30, 0, 30))), null);
+  assert.equal(run(fb, Array(30).fill(stat(11, 0, 11))), null);
+  assert.equal(run(fb, Array(30).fill(stat(40, 20, 40)), PIXFMT.H264), null);
+  assert.equal(fb.fps, 60);
+});
+
+test("one low link chooses H.264 at 60, not H.264 and the 30 fps fallback together", () => {
+  const codec = new CodecSwitch();
+  const fps = new FpsFallback();
+  const prefs = { codec: "auto" as const, fps: null };
+  for (let second = 1; second <= 4; second++) {
+    assert.equal(observeAutomatic(codec, fps, prefs, stat(10, 50, 10), PIXFMT.MJPEG, second * 1000), null);
+  }
+  assert.equal(observeAutomatic(codec, fps, prefs, stat(10, 50, 10), PIXFMT.MJPEG, 5000), "H.264");
+  assert.equal(codec.codec, "h264");
+  assert.equal(fps.fps, 60);
+  assert.deepEqual(streamRequest(prefs, { codec: codec.codec, fps: fps.fps }), { codec: "h264", pick: false, fps: 60 });
+});
+
+test("the viewer's own drops do not inflate a 30 fps picture's offered rate to 60", () => {
+  const codec = new CodecSwitch();
+  const fps = new FpsFallback();
+  const prefs = { codec: "jpeg" as const, fps: null };
+  for (let second = 1; second <= 5; second++) {
+    assert.equal(observeAutomatic(codec, fps, prefs, stat(30, 30, 0), PIXFMT.MJPEG, second * 1000, 30), null);
+  }
+  assert.equal(fps.fps, 60);
+  const high = new FpsFallback();
+  for (let second = 1; second <= 4; second++) {
+    assert.equal(observeAutomatic(codec, high, prefs, stat(30, 30, 0), PIXFMT.MJPEG, second * 1000, 60), null);
+  }
+  assert.equal(observeAutomatic(codec, high, prefs, stat(30, 30, 0), PIXFMT.MJPEG, 5000, 60), "30 fps");
+});
+
+/** an in-memory localStorage */
+function memStore() {
+  const m = new Map<string, string>();
+  return { getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => void m.set(k, v), removeItem: (k: string) => void m.delete(k), m };
+}
+
+test("the picks persist per page; Auto and an unpicked rate keep nothing stored", () => {
+  const st = memStore();
+  assert.deepEqual(loadPrefs(st), { codec: "auto", fps: null });
+  assert.deepEqual(loadPrefs(null), { codec: "auto", fps: null });
+  savePrefs(st, { codec: "jpeg", fps: 30 });
+  assert.equal(st.m.get(CODEC_KEY), "jpeg");
+  assert.equal(st.m.get(FPS_KEY), "30");
+  assert.deepEqual(loadPrefs(st), { codec: "jpeg", fps: 30 });
+  savePrefs(st, { codec: "auto", fps: null });
+  assert.equal(st.m.size, 0);
+  st.setItem(CODEC_KEY, "vp9");
+  st.setItem(FPS_KEY, "25");
+  assert.deepEqual(loadPrefs(st), { codec: "auto", fps: null }, "anything else reads as not picked");
+});
+
+test("a pick overrides the page's own choice and is sent as picked; Auto sends the page's choice unpicked", () => {
+  const auto = { codec: "jpeg" as const, fps: 60 as const };
+  const p = (codec: Prefs["codec"], fps: Prefs["fps"]) => streamRequest({ codec, fps }, auto);
+  assert.deepEqual(p("auto", null), { codec: "jpeg", pick: false, fps: 60 });
+  assert.deepEqual(streamRequest({ codec: "auto", fps: null }, { codec: "h264", fps: 30 }), { codec: "h264", pick: false, fps: 30 });
+  assert.deepEqual(p("h264", null), { codec: "h264", pick: true, fps: 60 });
+  assert.deepEqual(p("jpeg", 30), { codec: "jpeg", pick: true, fps: 30 });
+  assert.deepEqual(p("auto", 60), { codec: "jpeg", pick: false, fps: 60 });
 });
