@@ -218,6 +218,33 @@ active and the bridge logs the reason; choose a free port instead.
 - Host tests: `test/net.test.ts` (discovery and the listener), `test/net_client.test.ts` (the PC
   side), `test/net_ask.test.ts` (reading the Network mod's link with `network status`, against its program); `test/bridge.test.ts` covers `--network` and `--stop`, `host/cli/test/serve.test.ts` the CLI side.
 
+## The analog picture
+
+With Analog FPV showing a picture, a browser gets that picture instead of the goggles' screen:
+`GET /cast/stream?src=auto` (the viewer page asks for it) joins the **analog** source when the Analog
+mod publishes one, and the liveview otherwise; `src=analog` asks only for it, `src=h264` (and no `src`,
+for older pages) only for the liveview. The source is the decoded field the Analog mod hands over in a
+shared-memory ring (its contract's `cast`; ours is `analog_api`), without DJI's UI, the HUD or menus,
+at 640x480 (4:3) or 640x360 (16:9), as baseline JPEG frames (`bridge/jpeg.c`; INFO `pixfmt` 3).
+
+- **Why**: the liveview is 1920x1080 H.264 at 14 to 19 Mbit/s, which a weak 2.4 GHz link cannot
+  carry; the page then plays a slideshow seconds behind. Every JPEG frame stands alone, so a frame lost
+  to the link costs one frame, never the picture until the next key frame.
+- **Rate** (`bridge/rate.c`, contract `jpeg`): the bitrate starts at `start_kbps`, falls by a fifth when
+  a viewer's link queues (a frame dropped on a full socket, or the round trip `rtt_slack_ms` above its
+  best) and climbs back while it stays calm, between `min_kbps` and `max_kbps`. Quality follows it; a
+  grainy picture that does not fit at `quality_floor` goes to half size (which also averages grain away),
+  and one that does not fit there either, such as snow, loses frames instead of shape. Snow therefore
+  shows, at a few to ten frames a second, never above the bitrate.
+- **Sending**: an analog viewer gets the newest frame once the last one is nearly out of its socket
+  (`TCP_NOTSENT_LOWAT`), so a slow link drops frames rather than queueing them.
+- **Browser**: frames are decoded with `createImageBitmap` and drawn on a canvas at the stream's size
+  (`web/jpeg.ts`), which needs neither MediaSource nor WebCodecs and so works on the plain-HTTP page; the
+  status line shows the frames shown a second and the Mbit/s.
+- **Cost**: the encoder runs at nice 10 beside the decoder's real-time threads.
+- A hardware encoder can take the CPU encoder's place behind the same source: the ring, the rate's
+  bitrate and the fan-out's frames do not depend on JPEG.
+
 ## Phones in the browser
 
 `assets/viewer.html` is the page a phone or a browser on the goggles' network opens at

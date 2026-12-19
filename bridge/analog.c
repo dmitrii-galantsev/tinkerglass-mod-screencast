@@ -26,6 +26,7 @@
 
 #include "bridge.h"
 #include "fanout.h"
+#include "encoder.h"
 #include "jpeg.h"
 #include "rate.h"
 
@@ -56,7 +57,16 @@ static struct {
     size_t enc_cap;
     uint8_t *small;         /* a half-size NV12 frame */
     rate_t rate;
+    const cast_encoder_t *encoder;
 } A;
+
+static long jpeg_frame(const uint8_t *y, const uint8_t *uv, int stride, int w, int h, const rate_t *r,
+                       uint8_t *out, size_t cap, int *key) {
+    *key = 1;
+    return jpeg_encode_nv12(y, stride, uv, stride, w, h, r->quality, out, cap);
+}
+
+const cast_encoder_t cast_jpeg_encoder = { jpeg_frame };
 
 static size_t align_up(size_t n, size_t a) { return (n + a - 1) & ~(a - 1); }
 
@@ -138,7 +148,8 @@ static void *analog_thread(void *unused) {
             h /= 2;
             stride = w;
         }
-        long n = jpeg_encode_nv12(nv12, stride, nv12 + (size_t)stride * h, stride, w, h, A.rate.quality, A.enc, A.enc_cap);
+        int key = 0;
+        long n = A.encoder->encode(nv12, nv12 + (size_t)stride * h, stride, w, h, &A.rate, A.enc, A.enc_cap, &key);
         if (atomic_load_explicit(&s->seq, memory_order_acquire) != seq) {
             atomic_fetch_add_explicit(&A.dropped, 1, memory_order_relaxed);
             continue;
@@ -156,7 +167,7 @@ static void *analog_thread(void *unused) {
         }
         memcpy(f->data, A.enc, (size_t)n);
         f->pts_us = s->pts_us;
-        f->key = 1;
+        f->key = key;
         f->w = w;
         f->h = h;
         cast_publish(f);
@@ -189,15 +200,15 @@ static int publish_black(void) {
     if (!nv12) return -1;
     memset(nv12, 16, luma);
     memset(nv12 + luma, 128, luma / 2);
-    long len = jpeg_encode_nv12(nv12, (int)A.stride, nv12 + luma, (int)A.stride, (int)A.width, (int)A.height,
-                                TG_JPEG_QUALITY_START, A.enc, A.enc_cap);
+    int key = 0;
+    long len = A.encoder->encode(nv12, nv12 + luma, (int)A.stride, (int)A.width, (int)A.height, &A.rate, A.enc, A.enc_cap, &key);
     free(nv12);
     if (len <= 0) return -1;
     cast_frame *f = cast_frame_new((size_t)len);
     if (!f) return -1;
     memcpy(f->data, A.enc, (size_t)len);
     f->pts_us = now_us();
-    f->key = 1;
+    f->key = key;
     f->w = (int)A.width;
     f->h = (int)A.height;
     cast_publish(f);
@@ -299,6 +310,7 @@ int analog_open(int scale, int fps, char *why, size_t n) {
         return -1;
     }
     rate_init(&A.rate, now_us());
+    A.encoder = &cast_jpeg_encoder;
     if (publish_black() < 0) {
         snprintf(why, n, "analog: out of memory");
         close_objects();
