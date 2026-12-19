@@ -7,6 +7,7 @@
 #define _GNU_SOURCE
 #include <assert.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -25,6 +26,7 @@ static struct {
     pthread_mutex_t mu; pthread_cond_t cv;
     venc_req_t queue[8]; int qn;
     int running, stopped, mute;
+    int step, gate, dequeued;       /* step: hold each dequeued request until the test opens the gate */
     int frames, idr;
     int queue_full;             /* encfrm answers "queue full" this many times first */
     uint32_t bitrate;
@@ -54,6 +56,10 @@ static void *looper(void *unused) {
         if (!F.qn || F.mute) { pthread_cond_wait(&F.cv, &F.mu); continue; }
         venc_req_t r = F.queue[0];
         memmove(F.queue, F.queue + 1, sizeof F.queue[0] * (size_t)--F.qn);
+        F.dequeued++;
+        pthread_cond_broadcast(&F.cv);
+        while (F.step && F.gate && F.running) pthread_cond_wait(&F.cv, &F.mu);
+        if (!F.running) break;
         const int key = F.frames % F.idr == 0 || r.force_idr;
         F.frames++;
         pthread_mutex_unlock(&F.mu);
@@ -79,6 +85,7 @@ static void *looper(void *unused) {
         venc_frame_t *slot = r.frame;
         F.frame_cb(F.frame_ctx, &slot);
         pthread_mutex_lock(&F.mu);
+        if (F.step) { F.gate = 1; pthread_cond_broadcast(&F.cv); }
     }
     pthread_mutex_unlock(&F.mu);
     return NULL;
@@ -176,6 +183,52 @@ static uint32_t u32_at(const uint8_t *b, size_t off) { uint32_t v; memcpy(&v, b 
 
 static int nal_at_start(const uint8_t *p) { return p[4] & 0x1f; }
 
+static void wait_dequeued(int want) {
+    for (int i = 0; i < 2000; i++) {
+        pthread_mutex_lock(&F.mu);
+        const int have = F.dequeued;
+        pthread_mutex_unlock(&F.mu);
+        if (have >= want) return;
+        usleep(1000);
+    }
+    assert(!"the fake encoder did not dequeue a request");
+}
+
+static void wait_queued(int want) {
+    for (int i = 0; i < 2000; i++) {
+        pthread_mutex_lock(&F.mu);
+        const int have = F.qn;
+        pthread_mutex_unlock(&F.mu);
+        if (have >= want) return;
+        usleep(1000);
+    }
+    assert(!"the fake encoder did not queue a request");
+}
+
+static void open_gate(void) {
+    pthread_mutex_lock(&F.mu);
+    F.gate = 0;
+    pthread_cond_broadcast(&F.cv);
+    pthread_mutex_unlock(&F.mu);
+}
+
+typedef struct {
+    venc_t *v;
+    const uint8_t *frame;
+    uint8_t *out;
+    size_t cap;
+    long n;
+    atomic_int done;
+} late_call_t;
+
+static void *late_encode(void *arg) {
+    late_call_t *c = arg;
+    int key = 0;
+    c->n = venc_encode(c->v, c->frame, 1000000, 0, 900, c->out, c->cap, &key, 500);
+    atomic_store(&c->done, 1);
+    return NULL;
+}
+
 int main(void) {
     /* the configuration, byte for byte where DJI's HAL reads it */
     venc_cfg_t c;
@@ -217,10 +270,36 @@ int main(void) {
     assert(F.ratectrl_sets == 1 && F.bitrate == 900000);
     assert(venc_busy(v) == 0);
 
-    /* an encoder that stops answering: the frame times out, it does not hang */
+    /* an encoder that stops answering: the frame times out, it does not hang. Its late last slice must not
+     * complete the next frame or copy its bytes into that frame's access unit. */
+    pthread_mutex_lock(&F.mu);
     F.mute = 1;
+    pthread_mutex_unlock(&F.mu);
     const long n = venc_encode(v, frame, 0, 0, 900, out, sizeof out, &key, 100);
     assert(n == -1);
+
+    pthread_mutex_lock(&F.mu);
+    F.step = 1;
+    F.gate = 1;
+    F.dequeued = 0;
+    F.mute = 0;
+    pthread_cond_broadcast(&F.cv);
+    pthread_mutex_unlock(&F.mu);
+    wait_dequeued(1);               /* the timed-out request, held before its callback */
+    late_call_t late = { v, frame, out, sizeof out, 0, 0 };
+    atomic_init(&late.done, 0);
+    pthread_t thread;
+    assert(pthread_create(&thread, NULL, late_encode, &late) == 0);
+    wait_queued(1);                 /* the next request is waiting for the encoder */
+    open_gate();                    /* the old request's last slice arrives now */
+    wait_dequeued(2);               /* the next request is dequeued and held */
+    assert(!atomic_load(&late.done));
+    open_gate();
+    pthread_join(thread, NULL);
+    assert(late.n > 0 && venc_busy(v) == 0);
+    pthread_mutex_lock(&F.mu);
+    F.step = 0;
+    pthread_mutex_unlock(&F.mu);
 
     venc_close(v);
     assert(F.stopped && F.mem_freed_before_stop == 0 && F.mem_freed_after_stop == 6 && F.mems == 0 && F.deinit);

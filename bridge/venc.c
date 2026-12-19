@@ -41,6 +41,7 @@ struct venc {
     pthread_cond_t cv;
     uint8_t *au;                /* the access unit being collected (the caller's buffer) */
     size_t au_cap, au_n;
+    int au_stream;              /* the only stream whose callbacks belong to this access unit */
     int au_done, au_bad;
     int started;
 };
@@ -62,7 +63,8 @@ static int on_stream(void *ctx, venc_packet_t *pkt) {
     const uint32_t start = s->offset + s->data_offset;
     v->hal->mem_sync_ext(s->mem, 1, start & ~63u, (uint32_t)align(s->size + (start & 63u), 64));
     pthread_mutex_lock(&v->mu);
-    if (v->au && start + s->size <= s->capacity) {
+    const int active = v->au && i == v->au_stream;
+    if (active && start <= s->capacity && s->size <= s->capacity - start) {
         if (v->au_n + s->size <= v->au_cap) {
             memcpy(v->au + v->au_n, v->stream_cpu[i] + start, s->size);
             v->au_n += s->size;
@@ -72,8 +74,10 @@ static int on_stream(void *ctx, venc_packet_t *pkt) {
     }
     if (pkt->flags & VENC_PACKET_LAST) {
         v->stream_busy[i] = 0;
-        v->au_done = 1;
-        pthread_cond_broadcast(&v->cv);
+        if (active) {
+            v->au_done = 1;
+            pthread_cond_broadcast(&v->cv);
+        }
     }
     pthread_mutex_unlock(&v->mu);
     return 0;
@@ -165,6 +169,7 @@ venc_t *venc_open(const venc_hal_t *hal, int w, int h, int fps, int kbps, int id
         return NULL;
     }
     v->hal = hal;
+    v->au_stream = -1;
     v->w = w;
     v->h = h;
     v->fps = fps;
@@ -271,6 +276,7 @@ long venc_encode(venc_t *v, const uint8_t *nv12, uint64_t pts_us, int force_idr,
     v->au = out;
     v->au_cap = cap;
     v->au_n = 0;
+    v->au_stream = si;
     v->au_done = v->au_bad = 0;
     pthread_mutex_unlock(&v->mu);
 
@@ -298,12 +304,14 @@ long venc_encode(venc_t *v, const uint8_t *nv12, uint64_t pts_us, int force_idr,
     if (rc != 0) {
         v->frame_busy[fi] = v->stream_busy[si] = 0;
         v->au = NULL;
+        v->au_stream = -1;
         pthread_mutex_unlock(&v->mu);
         return -1;
     }
     const int ok = wait_until(v, &v->au_done, 1, timeout_ms) == 0 && !v->au_bad;
     const size_t got = v->au_n;
     v->au = NULL;
+    v->au_stream = -1;
     pthread_mutex_unlock(&v->mu);
     if (!ok || !got) return -1;
 
