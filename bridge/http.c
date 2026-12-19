@@ -263,6 +263,20 @@ static int query_str(const char *target, const char *key, char *out, size_t cap)
 
 /* ---- the endpoints --------------------------------------------------------------------------- */
 
+static const char *format_json(const cast_state_t *s) {
+    if (!s->live) return "null";
+    if (s->pixfmt == SCREENCAST_PIXFMT_NV12) return "\"nv12\"";
+    if (s->pixfmt == SCREENCAST_PIXFMT_MJPEG) return "\"mjpeg\"";
+    return "\"h264\"";
+}
+
+static const char *picture_json(const cast_state_t *s) {
+    if (!s->live) return "null";
+    if (s->src == CAST_DRONE) return "\"drone\"";
+    if (s->src == CAST_ANALOG) return "\"analog\"";
+    return "\"liveview\"";
+}
+
 static void api_cast(io_t *io, const char *origin) {
     cast_state_t s;
     cast_state(&s);
@@ -270,15 +284,13 @@ static void api_cast(io_t *io, const char *origin) {
     int n = cast_peers(p, (int)(sizeof p / sizeof p[0]));
     int usb = 0;
     for (int i = 0; i < n; i++) usb |= !strcmp(p[i].kind, "USB");
-    const char *source = !s.live ? "null"
-        : s.pixfmt == SCREENCAST_PIXFMT_NV12 ? "\"nv12\""
-        : s.pixfmt == SCREENCAST_PIXFMT_MJPEG ? "\"mjpeg\"" : "\"h264\"";
     char body[512];
     int k = snprintf(body, sizeof body,
-                     "{\"app\":\"screencast\",\"version\":\"%s\",\"wire\":%u,\"state\":\"%s\",\"source\":%s,"
+                     "{\"app\":\"screencast\",\"version\":\"%s\",\"wire\":%u,\"state\":\"%s\",\"source\":%s,\"picture\":%s,"
                      "\"w\":%d,\"h\":%d,\"fps\":%d,\"viewers\":%d,\"viewers_max\":%d,\"usb\":%s,"
                      "\"stream\":\"/cast/stream\",\"raw\":\"/cast/live.h264\"}",
-                     TG_HTTP_APP_VERSION, (unsigned)SCREENCAST_VERSION, s.live ? "live" : "idle", source, s.w, s.h, s.fps,
+                     TG_HTTP_APP_VERSION, (unsigned)SCREENCAST_VERSION, s.live ? "live" : "idle", format_json(&s), picture_json(&s),
+                     s.w, s.h, s.fps,
                      s.viewers, TG_CAST_NET_VIEWERS_MAX, usb ? "true" : "false");
     if (k > 0 && (size_t)k < sizeof body) answer(io, 200, "application/json", origin, body, (size_t)k);
 }
@@ -346,32 +358,28 @@ static void link_watch(link_watch_t *w, int fd) {
 }
 
 /* GET /cast/stream: INFO, the same FRAM and STAT records as the wire, DONE when this viewer ends.
- * src=h264 (default): the liveview; src=analog: the clean analog picture as JPEG; src=auto: the
- * analog picture when it is there, else the liveview. An MJPEG connection drops frames while its
- * socket is not writable so it never queues stale pictures. */
+ * src=h264 (default): the liveview; src=analog: the clean analog picture (JPEG, or H.264 with a
+ * hardware encoder); src=auto: the analog picture when it is there, else the liveview. A connection
+ * drops frames while its socket is full so it never queues stale pictures. */
 static void stream_session(io_t *io, const char *peer, uint32_t nonce, const char *origin, int src_mode) {
     if (answer_head(io, 200, "application/octet-stream", -1, origin) < 0) return;
     char why[200] = "";
     cast_viewer *v = NULL;
-    uint32_t pixfmt = SCREENCAST_PIXFMT_H264;
-    if (src_mode != 0) {
-        v = cast_join("HTTP", peer, SCREENCAST_PIXFMT_MJPEG, 0, 0, why, sizeof why);
-        if (v) pixfmt = SCREENCAST_PIXFMT_MJPEG;
-    }
+    if (src_mode != 0) v = cast_join_source("HTTP", peer, CAST_ANALOG, 0, 0, why, sizeof why);
     if (!v && (src_mode == 0 || src_mode == 1)) {
         why[0] = 0;
-        v = cast_join("HTTP", peer, SCREENCAST_PIXFMT_H264, 0, 0, why, sizeof why);
-        pixfmt = SCREENCAST_PIXFMT_H264;
+        v = cast_join_source("HTTP", peer, CAST_LIVEVIEW, 0, 0, why, sizeof why);
     }
+    uint32_t pixfmt = SCREENCAST_PIXFMT_H264;
+    if (v) pixfmt = cast_pixfmt(v);
+    if (!v && src_mode == 2) pixfmt = SCREENCAST_PIXFMT_MJPEG;
     int w = 0, h = 0, fps = TG_LIVEVIEW_FPS_HINT;
-    if (pixfmt == SCREENCAST_PIXFMT_MJPEG) fps = TG_JPEG_FPS;
     if (v) cast_info(v, &w, &h, &fps);
-    if (pixfmt == SCREENCAST_PIXFMT_MJPEG) {
-        int one = 1, lowat = TG_JPEG_NOTSENT_LOWAT_BYTES;
-        (void)setsockopt(io->fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
-        (void)setsockopt(io->fd, IPPROTO_TCP, TCP_NOTSENT_LOWAT, &lowat, sizeof lowat);
-        io->stall_ms = TG_JPEG_WRITE_STALL_MS;
-    }
+    /* the newest frame once the last is nearly out, so a slow link drops frames rather than queueing them */
+    int one = 1, lowat = TG_JPEG_NOTSENT_LOWAT_BYTES;
+    (void)setsockopt(io->fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+    (void)setsockopt(io->fd, IPPROTO_TCP, TCP_NOTSENT_LOWAT, &lowat, sizeof lowat);
+    io->stall_ms = TG_JPEG_WRITE_STALL_MS;
     if (io_info(io, nonce, w, h, fps, pixfmt) < 0) {
         if (v) cast_leave(v);
         return;
@@ -386,23 +394,25 @@ static void stream_session(io_t *io, const char *peer, uint32_t nonce, const cha
     stat_reset(&acc, &cnt);
     uint32_t seq = 0;
     const char *end = "stopped";
-    const int mjpeg = pixfmt == SCREENCAST_PIXFMT_MJPEG;
+    /* JPEG frames stand alone: a viewer always gets the newest. H.264 frames need the ones before: a
+     * frame dropped for a full socket sends this viewer on to the next key frame. */
+    const int independent = pixfmt == SCREENCAST_PIXFMT_MJPEG;
     link_watch_t lw = { 0, UINT32_MAX };
     while (!stopping()) {
-        if (mjpeg) link_watch(&lw, io->fd);
+        link_watch(&lw, io->fd);
         cast_counters(v, &cnt);
-        int writable = 1;
         struct pollfd pf = { io->fd, POLLOUT, 0 };
-        if (mjpeg && poll(&pf, 1, 0) <= 0) writable = 0;
-        if ((!mjpeg || writable) && io_stat(io, &acc, &cnt) < 0) { end = "the viewer stopped reading"; break; }
+        const int writable = poll(&pf, 1, 0) > 0;
+        if (writable && io_stat(io, &acc, &cnt) < 0) { end = "the viewer stopped reading"; break; }
         cast_frame *f = NULL;
-        if (mjpeg) cast_skip_to_latest(v);
+        if (independent) cast_skip_to_latest(v);
         int r = cast_next(v, &f, 20);
         if (r < 0) { end = cast_why(v); break; }
         if (r == 0) continue;
-        if (mjpeg && !writable && poll(&pf, 1, 0) <= 0) {
+        if (!writable && poll(&pf, 1, 0) <= 0) {
             cast_unref(f);
             cast_dropped_one(v);
+            if (!independent) cast_restart(v);
             rate_link_congested();
             continue;
         }

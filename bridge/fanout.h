@@ -34,6 +34,8 @@ typedef struct cast_frame {
 } cast_frame;
 
 typedef struct cast_viewer cast_viewer;
+/* What a viewer watches; the pixel format is the source's (the analog source's follows its encoder). */
+typedef enum { CAST_LIVEVIEW = 1, CAST_DRONE = 2, CAST_ANALOG = 3 } cast_source_t;
 typedef struct { char kind[8]; char addr[INET_ADDRSTRLEN]; uint32_t pixfmt; } cast_peer;
 
 /* a frame with n bytes of data and one reference (the publisher's); NULL when out of memory */
@@ -41,7 +43,10 @@ cast_frame *cast_frame_new(size_t n);
 void cast_publish(cast_frame *f);                 /* source threads; takes the reference */
 /* kind "USB", "TCP", "HTTP". NULL with the reason: the cap, low memory, another source or shape running,
  * or the source failed to open (the first viewer opens it). scale/fps 0: the default, or the running shape. */
+cast_viewer *cast_join_source(const char *kind, const char *addr, cast_source_t src, int scale, int fps, char *why, size_t n);
+/* The wire's request by format: H.264 is the liveview, NV12 the drone source, MJPEG the analog source. */
 cast_viewer *cast_join(const char *kind, const char *addr, uint32_t pixfmt, int scale, int fps, char *why, size_t n);
+uint32_t cast_pixfmt(const cast_viewer *v);      /* what this viewer gets */
 int  cast_next(cast_viewer *v, cast_frame **out, int ms);   /* 1 (release it), 0 none in ms, -1 ended (cast_why) */
 void cast_unref(cast_frame *f);
 void cast_restart(cast_viewer *v);
@@ -61,6 +66,7 @@ int  cast_peers(cast_peer *out, int max);         /* who watches now: status fil
 typedef struct {
     int live;                   /* a source is open and not dead */
     uint32_t pixfmt;            /* of the source; 0 when not live */
+    cast_source_t src;          /* 0 when not live */
     int w, h, fps;              /* the source's; 0 when not live */
     int viewers;                /* joined, all transports */
 } cast_state_t;

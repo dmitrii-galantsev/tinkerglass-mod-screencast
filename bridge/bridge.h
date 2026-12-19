@@ -141,6 +141,7 @@ void drone_close(void);
  * first frame sets the shape), or -1 with the reason in why */
 int  analog_open(int scale, int fps, char *why, size_t n);
 void analog_counters(lv_counters_t *c);
+uint32_t analog_pixfmt(void);       /* its encoder's, once open */
 void analog_close(void);
 
 #endif

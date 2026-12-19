@@ -20,6 +20,8 @@ typedef struct {
 void rate_link_congested(void);
 
 void rate_init(rate_t *r, uint64_t now_us);
+/* Follows the viewers' links (rate_link_congested) into r->kbps; rate_admit does it too. */
+void rate_link(rate_t *r, uint64_t now_us);
 /* 1 when a frame may be encoded now; 0: skip it, the stream is over its bitrate. */
 int  rate_admit(rate_t *r, uint64_t now_us);
 /* An encoded frame of bytes: charges it and steers quality and size for the next one. */

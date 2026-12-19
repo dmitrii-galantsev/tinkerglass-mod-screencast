@@ -98,7 +98,7 @@ static long hw_frame(const uint8_t *y, const uint8_t *uv, int stride, int w, int
     return a.size;
 }
 
-static const cast_encoder_t hw_encoder = { hw_frame };
+static const cast_encoder_t hw_encoder = { SCREENCAST_PIXFMT_MJPEG, 1, hw_frame };
 
 const cast_encoder_t *hwjpeg_start(int max_w, int max_h) {
     if (!TG_JPEG_HARDWARE || W.failed) return NULL;

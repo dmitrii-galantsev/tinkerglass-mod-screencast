@@ -51,6 +51,8 @@ void rate_init(rate_t *r, uint64_t now_us) {
     atomic_store_explicit(&g_congested, 0, memory_order_relaxed);
 }
 
+void rate_link(rate_t *r, uint64_t now_us) { judge_link(r, now_us); }
+
 int rate_admit(rate_t *r, uint64_t now_us) {
     const uint64_t dt = now_us > r->last_us ? now_us - r->last_us : 0;
     r->last_us = now_us;

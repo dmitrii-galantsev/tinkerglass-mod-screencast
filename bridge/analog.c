@@ -67,7 +67,7 @@ static long jpeg_frame(const uint8_t *y, const uint8_t *uv, int stride, int w, i
     return jpeg_encode_nv12(y, stride, uv, stride, w, h, r->quality, out, cap);
 }
 
-const cast_encoder_t cast_jpeg_encoder = { jpeg_frame };
+const cast_encoder_t cast_jpeg_encoder = { SCREENCAST_PIXFMT_MJPEG, 1, jpeg_frame };
 
 static size_t align_up(size_t n, size_t a) { return (n + a - 1) & ~(a - 1); }
 
@@ -136,13 +136,15 @@ static void *analog_thread(void *unused) {
             atomic_fetch_add_explicit(&A.dropped, 1, memory_order_relaxed);
             continue;
         }
-        if (!rate_admit(&A.rate, now_us())) {
+        const int independent = A.encoder->independent;
+        if (!independent) rate_link(&A.rate, now_us());
+        if (independent && !rate_admit(&A.rate, now_us())) {
             atomic_fetch_add_explicit(&A.dropped, 1, memory_order_relaxed);
             continue;
         }
         const uint8_t *nv12 = A.map + off + A.data_off;
         int w = (int)A.width, h = (int)A.height, stride = (int)A.stride;
-        if (A.rate.half) {
+        if (independent && A.rate.half) {
             halve(nv12, stride, w, h, A.small);
             nv12 = A.small;
             w /= 2;
@@ -155,8 +157,13 @@ static void *analog_thread(void *unused) {
             atomic_fetch_add_explicit(&A.dropped, 1, memory_order_relaxed);
             continue;
         }
+        if (!independent && (n <= 0 || (size_t)n >= A.enc_cap)) {
+            cast_gap();                         /* the frames after it need it: resume at a key frame */
+            atomic_fetch_add_explicit(&A.dropped, 1, memory_order_relaxed);
+            continue;
+        }
         if (n <= 0) n = (long)A.enc_cap;       /* charged as the largest frame, so quality falls */
-        rate_spent(&A.rate, n);
+        if (independent) rate_spent(&A.rate, n);
         if ((size_t)n >= A.enc_cap) {
             atomic_fetch_add_explicit(&A.dropped, 1, memory_order_relaxed);
             continue;
@@ -312,7 +319,8 @@ int analog_open(int scale, int fps, char *why, size_t n) {
         return -1;
     }
     rate_init(&A.rate, now_us());
-    A.encoder = hwjpeg_start((int)A.width, (int)A.height);
+    A.encoder = analog_test_encoder ? analog_test_encoder((int)A.width, (int)A.height) : NULL;
+    if (!A.encoder) A.encoder = hwjpeg_start((int)A.width, (int)A.height);
     if (!A.encoder) A.encoder = &cast_jpeg_encoder;
     if (publish_black() < 0) {
         snprintf(why, n, "analog: out of memory");
@@ -329,6 +337,10 @@ int analog_open(int scale, int fps, char *why, size_t n) {
     }
     A.started = 1;
     return 0;
+}
+
+uint32_t analog_pixfmt(void) {
+    return A.encoder ? A.encoder->pixfmt : SCREENCAST_PIXFMT_MJPEG;
 }
 
 void analog_counters(lv_counters_t *c) {

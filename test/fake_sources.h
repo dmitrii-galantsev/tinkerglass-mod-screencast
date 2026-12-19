@@ -128,4 +128,5 @@ int analog_open(int scale, int fps, char *why, size_t n) {
 }
 void analog_close(void) { fake_close(); atomic_fetch_add(&g_analog_closes, 1); }
 void analog_counters(lv_counters_t *c) { memset(c, 0, sizeof *c); c->callbacks = atomic_load(&g_fake_published); c->t = now_us() - g_sample_age; }
+uint32_t analog_pixfmt(void) { return SCREENCAST_PIXFMT_MJPEG; }
 #endif
