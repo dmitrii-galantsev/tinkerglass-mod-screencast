@@ -60,6 +60,8 @@ static struct {
     rate_t rate;
     const cast_encoder_t *encoder;
     atomic_int want_key;        /* a viewer waits for a key frame (H.264) */
+    int fps;                    /* frames a second taken from Analog's ring: every field at 60, every second at 30 */
+    uint64_t paced_us;          /* pts of the last frame taken */
     uint64_t key_forced_us;
 } A;
 
@@ -154,6 +156,13 @@ static void *analog_thread(void *unused) {
             atomic_fetch_add_explicit(&A.dropped, 1, memory_order_relaxed);
             continue;
         }
+        /* pts_us is plain shared memory: read it between seq checks and keep that validated copy. */
+        const uint64_t pts_us = s->pts_us;
+        if (atomic_load_explicit(&s->seq, memory_order_acquire) != seq) {
+            atomic_fetch_add_explicit(&A.dropped, 1, memory_order_relaxed);
+            continue;
+        }
+        if (!pace_take(&A.paced_us, pts_us, A.fps)) continue;
         const int independent = A.encoder->independent;
         if (!independent) rate_link(&A.rate, now_us());
         if (independent && !rate_admit(&A.rate, now_us())) {
@@ -193,7 +202,7 @@ static void *analog_thread(void *unused) {
             continue;
         }
         memcpy(f->data, A.enc, (size_t)n);
-        f->pts_us = s->pts_us;
+        f->pts_us = pts_us;
         f->key = key;
         f->w = w;
         f->h = h;
@@ -246,8 +255,8 @@ static int publish_black(void) {
 
 int analog_open(int scale, int fps, int codec, char *why, size_t n) {
     (void)scale;
-    (void)fps;
     memset(&A, 0, sizeof A);
+    A.fps = fps > 0 ? fps : TG_JPEG_FPS;
     A.sock = A.fd = A.wake[0] = A.wake[1] = -1;
     char path[300];
     if (socket_path(path, sizeof path) < 0) {
@@ -328,6 +337,11 @@ int analog_open(int scale, int fps, int codec, char *why, size_t n) {
     A.width = hdr->width;
     A.height = hdr->height;
     A.stride = hdr->stride;
+    /* an Analog that publishes fewer frames than asked for (every second field) sets the rate */
+    if (hdr->fps && (int)hdr->fps < A.fps) A.fps = (int)hdr->fps;
+    /* the rate to publish at: one byte, 30 or 60 (an Analog before 60 fps ignores it) */
+    const char rate = (char)A.fps;
+    (void)!send(A.sock, &rate, 1, MSG_NOSIGNAL | MSG_DONTWAIT);
     A.slots = hdr->slots;
     A.slot_size = hdr->slot_size;
     A.enc_cap = (size_t)TG_JPEG_MAX_BYTES;
@@ -338,11 +352,11 @@ int analog_open(int scale, int fps, int codec, char *why, size_t n) {
         close_objects();
         return -1;
     }
-    rate_init(&A.rate, now_us());
+    rate_init(&A.rate, now_us(), A.fps);
     A.encoder = analog_test_encoder ? analog_test_encoder((int)A.width, (int)A.height) : NULL;
-    if (!A.encoder && codec == CAST_CODEC_H264)
-        A.encoder = hwenc_start(HWENC_H264, (int)A.width, (int)A.height, TG_JPEG_FPS, A.rate.kbps);
-    if (!A.encoder) A.encoder = hwenc_start(HWENC_JPEG, (int)A.width, (int)A.height, TG_JPEG_FPS, A.rate.kbps);
+    if (!A.encoder && CAST_CODEC(codec) == CAST_CODEC_H264)
+        A.encoder = hwenc_start(HWENC_H264, (int)A.width, (int)A.height, A.fps, A.rate.kbps);
+    if (!A.encoder) A.encoder = hwenc_start(HWENC_JPEG, (int)A.width, (int)A.height, A.fps, A.rate.kbps);
     if (!A.encoder) A.encoder = &cast_jpeg_encoder;
     if (publish_black() < 0) {
         snprintf(why, n, "analog: out of memory");
@@ -359,6 +373,10 @@ int analog_open(int scale, int fps, int codec, char *why, size_t n) {
     }
     A.started = 1;
     return 0;
+}
+
+int analog_fps(void) {
+    return A.fps;
 }
 
 int analog_h264_usable(void) {

@@ -141,9 +141,13 @@ void drone_close(void);
  * first frame sets the shape), or -1 with the reason in why */
 /* the codec a viewer asks for; the first viewer's decides while the source runs */
 enum { CAST_CODEC_ANY = 0, CAST_CODEC_JPEG = 1, CAST_CODEC_H264 = 2 };
+/* or'ed into a codec: picked by hand, so it overrides the codec a source runs for viewers that did not pick */
+#define CAST_CODEC_PICK 0x10
+#define CAST_CODEC(c) ((c) & 0x0f)
 int  analog_open(int scale, int fps, int codec, char *why, size_t n);
 void analog_want_key(void);         /* a viewer needs a key frame soon (H.264); any thread */
 int  analog_h264_usable(void);      /* 1 while a source asked for H.264 may get it */
+int  analog_fps(void);              /* the open source's frame rate (30 or 60) */
 void analog_counters(lv_counters_t *c);
 uint32_t analog_pixfmt(void);       /* its encoder's, once open */
 void analog_close(void);

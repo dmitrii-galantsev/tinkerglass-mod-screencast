@@ -36,6 +36,7 @@ struct cast_viewer {
     int scale, fps, w, h;
     uint32_t cursor;            /* last seq handed out */
     int need_key;
+    int pick;                   /* the analog codec this viewer picked by hand (CAST_CODEC_*), or 0 */
     int pending;                /* counted against the caps, not yet returned by cast_join */
     char why[200];
     unsigned long sent, dropped, keys;
@@ -53,6 +54,7 @@ static uint32_t g_keymin;       /* a viewer resumes only at a key frame newer th
 static int g_state;
 static int g_src_dead;
 static int g_src_codec;             /* the codec the analog source was opened for */
+static int g_src_fps_asked;         /* the frame rate it was opened for (Analog may publish fewer) */
 /* how long a viewer that switches the analog source to H.264 waits for the JPEG one's viewers to leave */
 #define SWITCH_WAIT_MS 3000
 static int g_shutdown;
@@ -278,14 +280,45 @@ static void finish_join_locked(cast_viewer *v) {
     v->pending = 0;
 }
 
-/* g_mu held: a viewer asks for H.264 of the analog picture while it runs as JPEG for viewers that did
- * not ask for H.264, and the encoder is there. A source asked for H.264 that still runs JPEG had no
- * H.264 encoder: it is not restarted, so pages that ask cannot make it flap. */
-static int upgrade_wanted_locked(cast_source_t src, int codec) {
-    if (g_state != SRC_OPEN || g_src_dead || src != CAST_ANALOG || g_src != CAST_ANALOG) return 0;
-    if (codec != CAST_CODEC_H264 || g_src_codec == CAST_CODEC_H264) return 0;
-    if (g_src_pixfmt != SCREENCAST_PIXFMT_MJPEG) return 0;
-    return analog_h264_usable();
+static int picked_locked(int codec) {
+    for (cast_viewer *v = g_viewers; v; v = v->next)
+        if (v->src == CAST_ANALOG && v->pick == codec) return 1;
+    return 0;
+}
+
+/* g_mu held, the analog source open for other viewers: 1 when a viewer that asks for codec (with
+ * CAST_CODEC_PICK when picked by hand) at fps restarts it, with the codec and rate to reopen at and the
+ * reason its viewers end with. Never flaps:
+ * - a codec picked by hand wins, unless another viewer picked the running one first;
+ * - a page that did not pick only moves JPEG to H.264, and not where H.264 was asked and failed;
+ * - the rate only goes up (a lower one is served from it). */
+static int analog_restart_locked(int codec, int fps, int *new_codec, int *new_fps, char *why, size_t n) {
+    if (g_state != SRC_OPEN || g_src_dead || g_src != CAST_ANALOG) return 0;
+    const int want = CAST_CODEC(codec);
+    const int running = g_src_pixfmt == SCREENCAST_PIXFMT_MJPEG ? CAST_CODEC_JPEG : CAST_CODEC_H264;
+    *new_codec = running;
+    *new_fps = g_src_fps_asked;
+    int change = 0;
+    if (want && want != running && !picked_locked(running)) {
+        int move = (codec & CAST_CODEC_PICK) != 0;
+        if (want == CAST_CODEC_H264 && g_src_codec != CAST_CODEC_H264) move = 1;
+        if (want == CAST_CODEC_H264 && !analog_h264_usable()) move = 0;
+        if (move) {
+            *new_codec = want;
+            change = 1;
+        }
+    }
+    if (fps > g_src_fps_asked) {
+        *new_fps = fps;
+        change |= 2;
+    }
+    if (!change) return 0;
+    const char *to = *new_codec == CAST_CODEC_H264 ? " H.264" : " JPEG";
+    if (change == 2) to = "";
+    char rate[16] = "";
+    if (change & 2) snprintf(rate, sizeof rate, "%s%d fps", change & 1 ? " at " : " ", fps);
+    snprintf(why, n, "%s%s%s", TG_H264_SWITCH_WHY, to, rate);
+    return 1;
 }
 
 /* a viewer is placed before its source is open: the caps count it from the start, so two joins at
@@ -293,11 +326,16 @@ static int upgrade_wanted_locked(cast_source_t src, int codec) {
 cast_viewer *cast_join_source(const char *kind, const char *addr, cast_source_t src, int codec, int scale, int fps,
                               char *why, size_t n) {
     int net = strcmp(kind, "TCP") == 0 || strcmp(kind, "HTTP") == 0;
-    if (src == CAST_LIVEVIEW || src == CAST_ANALOG) {
+    if (src == CAST_ANALOG) {
+        if (scale || (fps && fps != TG_JPEG_FPS && fps != TG_JPEG_FPS_HIGH)) {
+            snprintf(why, n, "the analog stream has the size the goggles publish and runs at %d or %d fps: scale must be 0",
+                     TG_JPEG_FPS, TG_JPEG_FPS_HIGH);
+            return NULL;
+        }
+        if (!fps) fps = TG_JPEG_FPS;
+    } else if (src == CAST_LIVEVIEW) {
         if (scale || fps) {
-            snprintf(why, n, src == CAST_ANALOG
-                ? "the analog stream has the size and rate the goggles publish: scale and fps must be 0"
-                : "the liveview stream has the size and rate the goggles encode it at: scale and fps must be 0");
+            snprintf(why, n, "the liveview stream has the size and rate the goggles encode it at: scale and fps must be 0");
             return NULL;
         }
     } else if (src != CAST_DRONE) {
@@ -321,28 +359,42 @@ cast_viewer *cast_join_source(const char *kind, const char *addr, cast_source_t 
     snprintf(v->addr, sizeof v->addr, "%s", addr ? addr : "");
     v->net = net;
     v->src = src;
+    if (src == CAST_ANALOG && (codec & CAST_CODEC_PICK)) v->pick = CAST_CODEC(codec);
 
-    pthread_mutex_lock(&g_mu);
-    while (g_state == SRC_OPENING || g_state == SRC_CLOSING) wait_slice_locked(50);
+    const int asked_codec = codec, asked_fps = fps;
     char msg[200] = "";
+    int new_codec, new_fps, n_net;
+    pthread_mutex_lock(&g_mu);
+check_source:
+    msg[0] = 0;
+    while (g_state == SRC_OPENING || g_state == SRC_CLOSING) wait_slice_locked(50);
     if (g_shutdown) {
         snprintf(msg, sizeof msg, "the bridge is stopping");
         goto refuse;
     }
-    if (upgrade_wanted_locked(src, codec)) {
-        /* its viewers end with switch_why and come back for the H.264 source this viewer opens */
+    n_net = 0;
+    for (cast_viewer *o = g_viewers; o; o = o->next) n_net += o->net;
+    if (net && n_net >= TG_CAST_NET_VIEWERS_MAX) {
+        snprintf(msg, sizeof msg, "%d viewers already watch: the network allows %d", n_net, TG_CAST_NET_VIEWERS_MAX);
+        goto refuse;
+    }
+    if (src == CAST_ANALOG && analog_restart_locked(asked_codec, asked_fps, &new_codec, &new_fps, g_src_why, sizeof g_src_why)) {
+        /* its viewers end with the switch's reason and come back for the source this viewer opens */
+        codec = new_codec;
+        fps = new_fps;
         g_src_dead = 1;
-        snprintf(g_src_why, sizeof g_src_why, "%s", TG_H264_SWITCH_WHY);
         pthread_cond_broadcast(&g_cv);
         const uint64_t end = now_ms() + SWITCH_WAIT_MS;
         while (g_state != SRC_CLOSED && !g_shutdown && now_ms() < end) wait_slice_locked(20);
         while (g_state == SRC_OPENING || g_state == SRC_CLOSING) wait_slice_locked(50);
+        goto check_source;       /* another viewer may have opened the source meanwhile: arbitrate again */
     }
     if (g_state == SRC_OPEN && g_src_dead) {
         snprintf(msg, sizeof msg, "%s", g_src_why);
         goto refuse;
     }
-    int n_net = 0, n_drone = 0, n_src = 0;
+    int n_drone = 0, n_src = 0;
+    n_net = 0;
     for (cast_viewer *o = g_viewers; o; o = o->next) {
         n_net += o->net;
         n_drone += o->src == CAST_DRONE;
@@ -401,9 +453,10 @@ cast_viewer *cast_join_source(const char *kind, const char *addr, cast_source_t 
     g_seq = g_keymin = 0;
     ring_flush_locked();
     g_src = src;
-    g_src_codec = codec;
+    g_src_codec = CAST_CODEC(codec);
+    g_src_fps_asked = fps;
     g_src_scale = src == CAST_DRONE ? scale : 1;
-    g_src_fps = src == CAST_DRONE ? fps : src == CAST_ANALOG ? TG_JPEG_FPS : TG_LIVEVIEW_FPS_HINT;
+    g_src_fps = src == CAST_DRONE || src == CAST_ANALOG ? fps : TG_LIVEVIEW_FPS_HINT;
     /* the liveview's size is the screen's; the others' comes with their first frame */
     g_src_w = src == CAST_LIVEVIEW ? TG_SCREEN_W : 0;
     g_src_h = src == CAST_LIVEVIEW ? TG_SCREEN_H : 0;
@@ -415,6 +468,7 @@ cast_viewer *cast_join_source(const char *kind, const char *addr, cast_source_t 
 
     pthread_mutex_lock(&g_mu);
     g_src_pixfmt = pixfmt;
+    if (rc == 0 && src == CAST_ANALOG) g_src_fps = analog_fps();
     if (rc == 0 && src != CAST_LIVEVIEW) {
         uint64_t end = now_ms() + SHAPE_WAIT_MS;
         while (!g_src_w && !g_src_dead && !g_shutdown && now_ms() < end) wait_slice_locked(20);

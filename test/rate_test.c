@@ -35,26 +35,26 @@ static run_t run(rate_t *r, uint64_t *t, int seconds, long full, long floor_byte
 int main(void) {
     rate_t r;
     uint64_t t = 1000000;
-    rate_init(&r, t);
+    rate_init(&r, t, TG_JPEG_FPS);
     /* a clean picture that fits: every frame, full size */
     run_t a = run(&r, &t, 4, 6000, 1000, 0);
     printf("clean: %d frames/4 s, half %d, %ld kbit/s\n", a.sent, a.half, a.bytes * 8 / 4000);
     assert(a.sent >= 115 && !a.half);
     /* grain: over budget at the floor, so half size, still every frame */
-    rate_init(&r, t);
+    rate_init(&r, t, TG_JPEG_FPS);
     run_t g = run(&r, &t, 4, 40000, 3000, 0);
     run_t g2 = run(&r, &t, 2, 40000, 3000, 0);
     printf("grain: %d frames/2 s, half %d, %ld kbit/s\n", g2.sent, g2.half, g2.bytes * 8 / 2000);
     assert(g.half && g2.half && g2.sent >= 55);
     /* snow: too big even at half size and the floor, so fewer frames and never above the bitrate */
-    rate_init(&r, t);
+    rate_init(&r, t, TG_JPEG_FPS);
     (void)run(&r, &t, 2, 200000, 60000, 0);
     run_t s = run(&r, &t, 4, 200000, 60000, 0);
     const long kbit = s.bytes * 8 / 4000;
     printf("snow: %d frames/4 s, half %d, %ld kbit/s at %d\n", s.sent, s.half, kbit, s.kbps);
     assert(s.half && s.sent > 4 && s.sent < 60 && kbit <= s.kbps * 11 / 10);
     /* a queueing link: the bitrate falls to its floor; a calm one brings it back up */
-    rate_init(&r, t);
+    rate_init(&r, t, TG_JPEG_FPS);
     run_t c = run(&r, &t, 6, 6000, 1000, 1);
     printf("congested: %d kbit/s\n", c.kbps);
     assert(c.kbps == TG_JPEG_MIN_KBPS);
@@ -91,6 +91,27 @@ int main(void) {
     assert(rtt_queued(&w, now, 117000u + 130000u, 30000u));
     /* no sample yet (rtt 0) says nothing */
     assert(!rtt_queued(&w, now, 0, 0));
+    /* pacing Analog's fields (59.94 a second, pts 16683 us apart, with a little jitter) */
+    uint64_t last = 0, pts = 5000000;
+    int at30 = 0, at60 = 0;
+    uint64_t last60 = 0;
+    for (int i = 0; i < 600; i++) {
+        pts += 16683 + (uint64_t)(i % 5) * 300 - 600;
+        at30 += pace_take(&last, pts, 30);
+        at60 += pace_take(&last60, pts, 60);
+    }
+    printf("10 s of fields: %d taken at 30, %d at 60\n", at30, at60);
+    assert(at30 >= 298 && at30 <= 301 && at60 == 600);
+    /* a source at 30 frames a second (an Analog that publishes every second field) passes at 30 whole */
+    last = 0;
+    at30 = 0;
+    for (int i = 0; i < 300; i++) at30 += pace_take(&last, 5000000u + (uint64_t)i * 33367, 30);
+    assert(at30 == 300);
+    /* the budget per frame follows the rate: half at 60 */
+    rate_t a30, a60;
+    rate_init(&a30, t, 30);
+    rate_init(&a60, t, 60);
+    assert(a30.fps == 30 && a60.fps == 60);
     puts("ok");
     return 0;
 }

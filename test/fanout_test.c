@@ -464,9 +464,11 @@ static void test_lifecycle(void) {
 /* A viewer that asks for H.264 of the analog picture while it runs as JPEG: the JPEG viewers end with
  * switch_why, the source reopens for H.264 and they come back to it. A source that was asked for
  * H.264 and runs JPEG (no encoder) is never restarted, so asking again cannot make it flap. */
-static cast_viewer *join_analog(int codec, char *why) {
-    return cast_join_source("HTTP", "127.0.0.1", CAST_ANALOG, codec, 0, 0, why, 200);
+static cast_viewer *join_analog_at(int codec, int fps, char *why) {
+    return cast_join_source("HTTP", "127.0.0.1", CAST_ANALOG, codec, 0, fps, why, 200);
 }
+static cast_viewer *join_analog(int codec, char *why) { return join_analog_at(codec, 0, why); }
+static int fps_of(cast_viewer *v) { int w, h, fps; cast_info(v, &w, &h, &fps); return fps; }
 /* the viewer's frames until it ends: -1 */
 static int drain(cast_viewer *v) {
     cast_frame *f = NULL;
@@ -495,8 +497,8 @@ static void test_switch(void) {
 
     pthread_t t;
     assert(pthread_create(&t, NULL, switch_join, NULL) == 0);
-    assert(drain(a) == -1 && !strcmp(cast_why(a), TG_H264_SWITCH_WHY));
-    assert(drain(b) == -1 && !strcmp(cast_why(b), TG_H264_SWITCH_WHY));
+    assert(drain(a) == -1 && !strcmp(cast_why(a), "switching to H.264"));
+    assert(drain(b) == -1 && !strcmp(cast_why(b), "switching to H.264"));
     cast_leave(a);
     cast_leave(b);
     pthread_join(t, NULL);
@@ -534,6 +536,136 @@ static void test_switch(void) {
     cast_leave(b);
     atomic_store(&g_analog_h264_usable, 1);
     finish("switch");
+}
+
+/* joins `codec` at `fps` while the source runs for `v`: v ends with `why` and the new viewer gets the
+ * restarted source, or (why NULL) the new viewer joins as it runs */
+static cast_viewer *g_over;
+static int g_join_codec, g_join_fps;
+static char g_join_why[200];
+static atomic_int g_join_started, g_join_done;
+static void *join_thread(void *unused) {
+    (void)unused;
+    char why[200] = "";
+    atomic_store(&g_join_started, 1);
+    g_over = join_analog_at(g_join_codec, g_join_fps, why);
+    snprintf(g_join_why, sizeof g_join_why, "%s", why);
+    atomic_store(&g_join_done, 1);
+    return NULL;
+}
+static cast_viewer *join_over(cast_viewer *v, int codec, int fps, const char *why) {
+    if (!why) return join_analog_at(codec, fps, (char[200]){ 0 });
+    g_join_codec = codec;
+    g_join_fps = fps;
+    g_over = NULL;
+    atomic_store(&g_join_started, 0);
+    atomic_store(&g_join_done, 0);
+    pthread_t t;
+    assert(pthread_create(&t, NULL, join_thread, NULL) == 0);
+    assert(drain(v) == -1);
+    if (strcmp(cast_why(v), why)) fprintf(stderr, "wanted \"%s\", got \"%s\"\n", why, cast_why(v));
+    assert(!strcmp(cast_why(v), why));
+    cast_leave(v);
+    pthread_join(t, NULL);
+    assert(g_over);
+    return g_over;
+}
+
+/* Codec picked by hand and the frame rate: a pick moves the source unless another viewer picked the
+ * running codec first; the rate only goes up; an Analog that publishes 30 frames sets the rate. */
+static void test_pick(void) {
+    reset();
+    char why[200] = "";
+    const int opens0 = atomic_load(&g_analog_opens);
+    const int PICK_JPEG = CAST_CODEC_JPEG | CAST_CODEC_PICK, PICK_H264 = CAST_CODEC_H264 | CAST_CODEC_PICK;
+    cast_viewer *a = join_analog_at(CAST_CODEC_JPEG, 30, why);
+    assert(a && fps_of(a) == 30 && cast_pixfmt(a) == SCREENCAST_PIXFMT_MJPEG);
+
+    /* 60 fps asked: the rate goes up once; the codec stays */
+    cast_viewer *b = join_over(a, PICK_JPEG, 60, "switching to 60 fps");
+    assert(fps_of(b) == 60 && cast_pixfmt(b) == SCREENCAST_PIXFMT_MJPEG && atomic_load(&g_analog_opens) == opens0 + 2);
+    /* 30 asked on it: served from it, no restart */
+    a = join_analog_at(CAST_CODEC_JPEG, 30, why);
+    assert(a && fps_of(a) == 60 && atomic_load(&g_analog_opens) == opens0 + 2);
+    /* b picked JPEG: a page that switched itself to H.264, and even a pick of H.264, join JPEG */
+    cast_viewer *c = join_over(NULL, CAST_CODEC_H264, 60, NULL);
+    cast_viewer *d = join_over(NULL, PICK_H264, 60, NULL);
+    assert(c && d && cast_pixfmt(d) == SCREENCAST_PIXFMT_MJPEG && atomic_load(&g_analog_opens) == opens0 + 2);
+    cast_leave(c);
+    cast_leave(d);
+    cast_leave(a);
+
+    /* once b is gone a pick of H.264 moves the (lingering) source, at the rate it had */
+    cast_leave(b);
+    cast_viewer *e = join_analog_at(PICK_H264, 30, why);
+    assert(cast_pixfmt(e) == SCREENCAST_PIXFMT_H264 && fps_of(e) == 60 && atomic_load(&g_analog_opens) == opens0 + 3);
+    /* a page that did not pick, asking JPEG, never moves it back; one that picked JPEG cannot while e holds H.264 */
+    a = join_over(NULL, CAST_CODEC_JPEG, 30, NULL);
+    b = join_over(NULL, PICK_JPEG, 30, NULL);
+    assert(a && b && cast_pixfmt(a) == SCREENCAST_PIXFMT_H264 && cast_pixfmt(b) == SCREENCAST_PIXFMT_H264);
+    assert(atomic_load(&g_analog_opens) == opens0 + 3);
+    cast_leave(a);
+    cast_leave(b);
+    /* a pick of JPEG with nobody holding H.264 by hand moves it to JPEG */
+    cast_leave(e);
+    wait_closed(TG_CAST_NET_LINGER_MS + 3000);
+    a = join_analog_at(CAST_CODEC_H264, 60, why);
+    assert(a && cast_pixfmt(a) == SCREENCAST_PIXFMT_H264);
+    b = join_over(a, PICK_JPEG, 60, "switching to JPEG");
+    assert(cast_pixfmt(b) == SCREENCAST_PIXFMT_MJPEG);
+    cast_leave(b);
+    wait_closed(TG_CAST_NET_LINGER_MS + 3000);
+
+    /* an Analog that publishes 30 frames: the source runs at 30 though 60 was asked, and asking 60 again does not restart it */
+    atomic_store(&g_analog_publish_fps, 30);
+    a = join_analog_at(CAST_CODEC_JPEG, 60, why);
+    assert(a && fps_of(a) == 30);
+    const int opens1 = atomic_load(&g_analog_opens);
+    b = join_analog_at(CAST_CODEC_JPEG, 60, why);
+    assert(b && atomic_load(&g_analog_opens) == opens1);
+    cast_leave(a);
+    cast_leave(b);
+    atomic_store(&g_analog_publish_fps, 60);
+
+    /* a rate the analog source does not have is refused with its reason */
+    assert(!join_analog_at(CAST_CODEC_JPEG, 25, why) && strstr(why, "30 or 60 fps"));
+    wait_closed(TG_CAST_NET_LINGER_MS + 3000);
+
+    /* a rate increase keeps the codec actually running when an H.264 open fell back to JPEG */
+    atomic_store(&g_analog_h264_usable, 0);
+    a = join_analog_at(CAST_CODEC_H264, 30, why);
+    assert(a && cast_pixfmt(a) == SCREENCAST_PIXFMT_MJPEG);
+    atomic_store(&g_analog_h264_usable, 1);
+    b = join_over(a, CAST_CODEC_JPEG, 60, "switching to 60 fps");
+    assert(cast_pixfmt(b) == SCREENCAST_PIXFMT_MJPEG);
+    cast_leave(b);
+    wait_closed(TG_CAST_NET_LINGER_MS + 3000);
+
+    /* a viewer over the cap is refused before its request can restart the source for the others */
+    reset();
+    cast_viewer *v[TG_CAST_NET_VIEWERS_MAX];
+    for (int i = 0; i < TG_CAST_NET_VIEWERS_MAX; i++) {
+        v[i] = join_analog_at(PICK_JPEG, 30, why);
+        assert(v[i]);
+    }
+    const int opens2 = atomic_load(&g_analog_opens);
+    g_join_codec = PICK_H264;
+    g_join_fps = 60;
+    g_over = NULL;
+    atomic_store(&g_join_started, 0);
+    atomic_store(&g_join_done, 0);
+    pthread_t t;
+    assert(pthread_create(&t, NULL, join_thread, NULL) == 0);
+    while (!atomic_load(&g_join_started)) sched_yield();
+    sleep_ms(100);
+    cast_frame *f = NULL;
+    assert(cast_next(v[0], &f, 100) == 1);
+    cast_unref(f);
+    pthread_join(t, NULL);
+    assert(atomic_load(&g_join_done) && !g_over && strstr(g_join_why, "the network allows 4"));
+    assert(atomic_load(&g_analog_opens) == opens2);
+    leave_all(v, TG_CAST_NET_VIEWERS_MAX);
+    finish("pick");
 }
 
 /* ---- concurrency: run under ThreadSanitizer and AddressSanitizer ------------------------------ */
@@ -635,7 +767,7 @@ int main(int argc, char **argv) {
     static const struct { const char *name; void (*fn)(void); } all[] = {
         { "shared", test_shared }, { "slow", test_slow }, { "lag", test_lag }, { "gap", test_gap }, { "nv12", test_nv12 },
         { "memory", test_low_memory }, { "ring", test_ring }, { "lifecycle", test_lifecycle }, { "race", test_race },
-        { "caprace", test_cap_race }, { "switch", test_switch },
+        { "caprace", test_cap_race }, { "switch", test_switch }, { "pick", test_pick },
     };
     for (size_t i = 0; i < sizeof all / sizeof all[0]; i++)
         if (!strcmp(which, all[i].name)) { all[i].fn(); return 0; }

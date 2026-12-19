@@ -562,9 +562,11 @@ test("HTTP viewers count toward viewers_max with TCP ones, show in /api/cast and
   });
 });
 
-test("a refusal on /cast/stream keeps the nonce; a malformed nonce is 400", async () => {
+test("a refusal on /cast/stream keeps the nonce; a malformed nonce, codec, fps or pick is 400", async () => {
   await withBridge(async (g) => {
     for (const n of ["x", "-1", "4294967296", ""]) assert.equal((await get(g, `/cast/stream?nonce=${n}`)).status, 400, n);
+    for (const q of ["codec=vp9", "fps=25", "fps=120", "fps=x", "pick=2", "src=analog&codec=jpeg&fps=45"])
+      assert.equal((await get(g, `/cast/stream?nonce=1&${q}`)).status, 400, q);
     const ok = await watch(g, "/cast/stream?nonce=4294967295", 4294967295);
     await ok.until("INFO", () => ok.records().some((r) => r.type === "info"));
     ok.destroy();
