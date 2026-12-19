@@ -31,7 +31,7 @@
     "up_ms": 90000
   },
   "jpeg": {
-    "$comment": "The analog source's JPEG encoder, rate control and HTTP sending (bridge/analog.c, rate.c, jpeg.c, http.c). The bitrate starts at start_kbps; every link_check_ms it falls by a fifth when a viewer's link queues (an MJPEG frame dropped because the socket was full, or the round trip rtt_slack_ms above its best) and rises by step_kbps once calm_ms have passed without that, within min_kbps..max_kbps. Quality follows each frame toward the bitrate / fps, from quality_start, between quality_floor and quality_max; half_after frames over budget at the floor switch to half width and height (floor half_quality_floor), full_after small frames there switch back; frames beyond the bitrate are skipped (a token bucket holding at most burst_ms of it), so snow loses frames, not shape. max_bytes: the largest frame. An HTTP MJPEG connection takes a new frame only once less than notsent_lowat_bytes of the last is unsent (TCP_NOTSENT_LOWAT), else it drops to the newest; a write that stalls write_stall_ms ends the session. Every frame is independent (baseline JPEG 4:2:0).",
+    "$comment": "The analog source's JPEG encoder, rate control and HTTP sending (bridge/analog.c, rate.c, jpeg.c, http.c). The bitrate starts at start_kbps; every link_check_ms it falls by a fifth when a viewer's link queues (an MJPEG frame dropped because the socket was full, or the round trip rtt_slack_ms above its best) and rises by step_kbps once calm_ms have passed without that, within min_kbps..max_kbps. Quality follows each frame toward the bitrate / fps, from quality_start, between quality_floor and quality_max; half_after frames over budget at the floor switch to half width and height (floor half_quality_floor), full_after small frames there switch back; frames beyond the bitrate are skipped (a token bucket holding at most burst_ms of it), so snow loses frames, not shape. max_bytes: the largest frame. An HTTP MJPEG connection takes a new frame only once less than notsent_lowat_bytes of the last is unsent (TCP_NOTSENT_LOWAT), else it drops to the newest; a write that stalls write_stall_ms ends the session. Every frame is independent (baseline JPEG 4:2:0). hardware: 1 encodes on the goggles' JPEG core through the hardware_helper program beside the bridge (bridge/hwjpeg.c), which has hardware_start_ms to come up and hardware_timeout_ms per frame; a helper that misses either is stopped and the source encodes on the CPU (bridge/jpeg.c).",
     "start_kbps": 2000,
     "min_kbps": 400,
     "max_kbps": 4000,
@@ -49,7 +49,11 @@
     "full_after": 30,
     "burst_ms": 250,
     "notsent_lowat_bytes": 16384,
-    "write_stall_ms": 3000
+    "write_stall_ms": 3000,
+    "hardware": 1,
+    "hardware_helper": "screencast_jpeghw",
+    "hardware_start_ms": 1500,
+    "hardware_timeout_ms": 300
   },
   "analog_api": {
     "$comment": "Interface copied from the Analog mod's contract.json \"cast\" (view/cast.c; Analog 0.6.0+tg.8); pinned by mod.json requires.analog if present. run_dir and socket are under the run root (contract/device.json paths.run): Screen Cast connects, receives the frame ring as one memfd (SCM_RIGHTS), and reads clean NV12 frames (no UI, HUD or menu) published at most fps a second.",

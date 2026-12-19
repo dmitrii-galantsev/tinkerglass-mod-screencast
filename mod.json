@@ -31,7 +31,8 @@
     "reads the Network mod's link status and address",
     "a TCP port on the Network link's address with no password, up to four network viewers beside one USB viewer, and a UDP discovery port that answers only on that link",
     "a read-only HTTP page and stream on the Network link's address, on the same network",
-    "a web panel to watch over USB or the network and set its listener ports"
+    "a web panel to watch over USB or the network and set its listener ports",
+    "reads the Analog mod's picture (run/analog/cast.sock) while a browser watches it, and encodes it as JPEG on the goggles' hardware JPEG core through a helper process of its own, or on the CPU"
   ],
   "build": {
     "bins": {
@@ -47,7 +48,8 @@
           "bridge/http.c",
           "bridge/jpeg.c",
           "bridge/analog.c",
-          "bridge/rate.c"
+          "bridge/rate.c",
+          "bridge/hwjpeg.c"
         ],
         "use": [
           "usbvideo"
@@ -55,6 +57,14 @@
         "libs": [
           "dl",
           "m"
+        ]
+      },
+      "screencast_jpeghw": {
+        "src": [
+          "bridge/hwjpeg_helper.c"
+        ],
+        "libs": [
+          "dl"
         ]
       }
     }

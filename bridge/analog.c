@@ -28,6 +28,7 @@
 #include "fanout.h"
 #include "encoder.h"
 #include "jpeg.h"
+#include "hwjpeg.h"
 #include "rate.h"
 
 typedef struct {
@@ -190,6 +191,7 @@ static void close_objects(void) {
     A.enc = NULL;
     free(A.small);
     A.small = NULL;
+    hwjpeg_stop();
 }
 
 /* Without a signal the Analog mod publishes a frame a second at most, or none: a black first frame gives the viewer
@@ -310,7 +312,8 @@ int analog_open(int scale, int fps, char *why, size_t n) {
         return -1;
     }
     rate_init(&A.rate, now_us());
-    A.encoder = &cast_jpeg_encoder;
+    A.encoder = hwjpeg_start((int)A.width, (int)A.height);
+    if (!A.encoder) A.encoder = &cast_jpeg_encoder;
     if (publish_black() < 0) {
         snprintf(why, n, "analog: out of memory");
         close_objects();
