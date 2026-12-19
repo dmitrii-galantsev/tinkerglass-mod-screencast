@@ -296,7 +296,7 @@ static int analog_restart_locked(int codec, int fps, int *new_codec, int *new_fp
     if (g_state != SRC_OPEN || g_src_dead || g_src != CAST_ANALOG) return 0;
     const int want = CAST_CODEC(codec);
     const int running = g_src_pixfmt == SCREENCAST_PIXFMT_MJPEG ? CAST_CODEC_JPEG : CAST_CODEC_H264;
-    *new_codec = g_src_codec;
+    *new_codec = running;
     *new_fps = g_src_fps_asked;
     int change = 0;
     if (want && want != running && !picked_locked(running)) {
@@ -361,15 +361,24 @@ cast_viewer *cast_join_source(const char *kind, const char *addr, cast_source_t 
     v->src = src;
     if (src == CAST_ANALOG && (codec & CAST_CODEC_PICK)) v->pick = CAST_CODEC(codec);
 
-    pthread_mutex_lock(&g_mu);
-    while (g_state == SRC_OPENING || g_state == SRC_CLOSING) wait_slice_locked(50);
+    const int asked_codec = codec, asked_fps = fps;
     char msg[200] = "";
+    int new_codec, new_fps, n_net;
+    pthread_mutex_lock(&g_mu);
+check_source:
+    msg[0] = 0;
+    while (g_state == SRC_OPENING || g_state == SRC_CLOSING) wait_slice_locked(50);
     if (g_shutdown) {
         snprintf(msg, sizeof msg, "the bridge is stopping");
         goto refuse;
     }
-    int new_codec, new_fps;
-    if (src == CAST_ANALOG && analog_restart_locked(codec, fps, &new_codec, &new_fps, g_src_why, sizeof g_src_why)) {
+    n_net = 0;
+    for (cast_viewer *o = g_viewers; o; o = o->next) n_net += o->net;
+    if (net && n_net >= TG_CAST_NET_VIEWERS_MAX) {
+        snprintf(msg, sizeof msg, "%d viewers already watch: the network allows %d", n_net, TG_CAST_NET_VIEWERS_MAX);
+        goto refuse;
+    }
+    if (src == CAST_ANALOG && analog_restart_locked(asked_codec, asked_fps, &new_codec, &new_fps, g_src_why, sizeof g_src_why)) {
         /* its viewers end with the switch's reason and come back for the source this viewer opens */
         codec = new_codec;
         fps = new_fps;
@@ -378,12 +387,14 @@ cast_viewer *cast_join_source(const char *kind, const char *addr, cast_source_t 
         const uint64_t end = now_ms() + SWITCH_WAIT_MS;
         while (g_state != SRC_CLOSED && !g_shutdown && now_ms() < end) wait_slice_locked(20);
         while (g_state == SRC_OPENING || g_state == SRC_CLOSING) wait_slice_locked(50);
+        goto check_source;       /* another viewer may have opened the source meanwhile: arbitrate again */
     }
     if (g_state == SRC_OPEN && g_src_dead) {
         snprintf(msg, sizeof msg, "%s", g_src_why);
         goto refuse;
     }
-    int n_net = 0, n_drone = 0, n_src = 0;
+    int n_drone = 0, n_src = 0;
+    n_net = 0;
     for (cast_viewer *o = g_viewers; o; o = o->next) {
         n_net += o->net;
         n_drone += o->src == CAST_DRONE;

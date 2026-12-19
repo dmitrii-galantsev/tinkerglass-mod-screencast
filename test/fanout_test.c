@@ -542,16 +542,24 @@ static void test_switch(void) {
  * restarted source, or (why NULL) the new viewer joins as it runs */
 static cast_viewer *g_over;
 static int g_join_codec, g_join_fps;
+static char g_join_why[200];
+static atomic_int g_join_started, g_join_done;
 static void *join_thread(void *unused) {
     (void)unused;
     char why[200] = "";
+    atomic_store(&g_join_started, 1);
     g_over = join_analog_at(g_join_codec, g_join_fps, why);
+    snprintf(g_join_why, sizeof g_join_why, "%s", why);
+    atomic_store(&g_join_done, 1);
     return NULL;
 }
 static cast_viewer *join_over(cast_viewer *v, int codec, int fps, const char *why) {
     if (!why) return join_analog_at(codec, fps, (char[200]){ 0 });
     g_join_codec = codec;
     g_join_fps = fps;
+    g_over = NULL;
+    atomic_store(&g_join_started, 0);
+    atomic_store(&g_join_done, 0);
     pthread_t t;
     assert(pthread_create(&t, NULL, join_thread, NULL) == 0);
     assert(drain(v) == -1);
@@ -621,6 +629,42 @@ static void test_pick(void) {
 
     /* a rate the analog source does not have is refused with its reason */
     assert(!join_analog_at(CAST_CODEC_JPEG, 25, why) && strstr(why, "30 or 60 fps"));
+    wait_closed(TG_CAST_NET_LINGER_MS + 3000);
+
+    /* a rate increase keeps the codec actually running when an H.264 open fell back to JPEG */
+    atomic_store(&g_analog_h264_usable, 0);
+    a = join_analog_at(CAST_CODEC_H264, 30, why);
+    assert(a && cast_pixfmt(a) == SCREENCAST_PIXFMT_MJPEG);
+    atomic_store(&g_analog_h264_usable, 1);
+    b = join_over(a, CAST_CODEC_JPEG, 60, "switching to 60 fps");
+    assert(cast_pixfmt(b) == SCREENCAST_PIXFMT_MJPEG);
+    cast_leave(b);
+    wait_closed(TG_CAST_NET_LINGER_MS + 3000);
+
+    /* a viewer over the cap is refused before its request can restart the source for the others */
+    reset();
+    cast_viewer *v[TG_CAST_NET_VIEWERS_MAX];
+    for (int i = 0; i < TG_CAST_NET_VIEWERS_MAX; i++) {
+        v[i] = join_analog_at(PICK_JPEG, 30, why);
+        assert(v[i]);
+    }
+    const int opens2 = atomic_load(&g_analog_opens);
+    g_join_codec = PICK_H264;
+    g_join_fps = 60;
+    g_over = NULL;
+    atomic_store(&g_join_started, 0);
+    atomic_store(&g_join_done, 0);
+    pthread_t t;
+    assert(pthread_create(&t, NULL, join_thread, NULL) == 0);
+    while (!atomic_load(&g_join_started)) sched_yield();
+    sleep_ms(100);
+    cast_frame *f = NULL;
+    assert(cast_next(v[0], &f, 100) == 1);
+    cast_unref(f);
+    pthread_join(t, NULL);
+    assert(atomic_load(&g_join_done) && !g_over && strstr(g_join_why, "the network allows 4"));
+    assert(atomic_load(&g_analog_opens) == opens2);
+    leave_all(v, TG_CAST_NET_VIEWERS_MAX);
     finish("pick");
 }
 
