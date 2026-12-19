@@ -31,15 +31,19 @@
     "up_ms": 90000
   },
   "jpeg": {
-    "$comment": "The analog source's JPEG encoder and HTTP sending (bridge/analog.c, bridge/jpeg.c, bridge/http.c): target_kbps steers the adaptive quality (quality_min..quality_max, starting at quality_start) at fps; a frame over max_bytes lowers the quality; an HTTP MJPEG connection gets sendbuf_bytes SO_SNDBUF and a write that stalls write_stall_ms ends the session. Every frame is independent (baseline JPEG 4:2:0).",
+    "$comment": "The analog source's JPEG encoder, rate control and HTTP sending (bridge/analog.c, rate.c, jpeg.c, http.c). Quality follows each frame toward target_kbps / fps, from quality_start, between quality_floor and quality_max; half_after frames over budget at the floor switch to half width and height (floor half_quality_floor), full_after small frames there switch back; frames beyond the bitrate are skipped (a token bucket holding at most burst_ms of it), so snow loses frames, not shape. max_bytes: the largest frame. An HTTP MJPEG connection takes a new frame only once less than notsent_lowat_bytes of the last is unsent (TCP_NOTSENT_LOWAT), else it drops to the newest; a write that stalls write_stall_ms ends the session. Every frame is independent (baseline JPEG 4:2:0).",
     "target_kbps": 2500,
-    "max_bytes": 32768,
-    "quality_min": 8,
-    "quality_max": 80,
-    "quality_start": 55,
     "fps": 30,
-    "sendbuf_bytes": 65536,
-    "write_stall_ms": 400
+    "max_bytes": 196608,
+    "quality_start": 50,
+    "quality_max": 85,
+    "quality_floor": 35,
+    "half_quality_floor": 20,
+    "half_after": 6,
+    "full_after": 30,
+    "burst_ms": 250,
+    "notsent_lowat_bytes": 16384,
+    "write_stall_ms": 3000
   },
   "analog_api": {
     "$comment": "Interface copied from the Analog mod's contract.json \"cast\" (view/cast.c; Analog 0.6.0+tg.8); pinned by mod.json requires.analog if present. run_dir and socket are under the run root (contract/device.json paths.run): Screen Cast connects, receives the frame ring as one memfd (SCM_RIGHTS), and reads clean NV12 frames (no UI, HUD or menu) published at most fps a second.",

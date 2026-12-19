@@ -112,6 +112,7 @@ int drone_open(int scale, int fps, char *why, size_t n) {
 void drone_close(void) { fake_close(); atomic_fetch_add(&g_drone_closes, 1); }
 void drone_counters(lv_counters_t *c) { memset(c, 0, sizeof *c); c->callbacks = atomic_load(&g_fake_published); c->t = now_us() - g_sample_age; }
 
+#ifndef TG_SIM_ANALOG     /* the simulation (test/sim) links the real analog.c */
 static atomic_int g_analog_opens, g_analog_closes;
 int analog_open(int scale, int fps, char *why, size_t n) {
     (void)scale; (void)fps;
@@ -121,3 +122,4 @@ int analog_open(int scale, int fps, char *why, size_t n) {
 }
 void analog_close(void) { fake_close(); atomic_fetch_add(&g_analog_closes, 1); }
 void analog_counters(lv_counters_t *c) { memset(c, 0, sizeof *c); c->callbacks = atomic_load(&g_fake_published); c->t = now_us() - g_sample_age; }
+#endif

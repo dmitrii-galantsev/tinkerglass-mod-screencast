@@ -46,7 +46,8 @@
           "bridge/net_ask.c",
           "bridge/http.c",
           "bridge/jpeg.c",
-          "bridge/analog.c"
+          "bridge/analog.c",
+          "bridge/rate.c"
         ],
         "use": [
           "usbvideo"

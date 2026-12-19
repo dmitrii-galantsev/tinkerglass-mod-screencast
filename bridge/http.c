@@ -351,9 +351,9 @@ static void stream_session(io_t *io, const char *peer, uint32_t nonce, const cha
     if (pixfmt == SCREENCAST_PIXFMT_MJPEG) fps = TG_JPEG_FPS;
     if (v) cast_info(v, &w, &h, &fps);
     if (pixfmt == SCREENCAST_PIXFMT_MJPEG) {
-        int one = 1, sb = TG_JPEG_SENDBUF_BYTES;
+        int one = 1, lowat = TG_JPEG_NOTSENT_LOWAT_BYTES;
         (void)setsockopt(io->fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
-        (void)setsockopt(io->fd, SOL_SOCKET, SO_SNDBUF, &sb, sizeof sb);
+        (void)setsockopt(io->fd, IPPROTO_TCP, TCP_NOTSENT_LOWAT, &lowat, sizeof lowat);
         io->stall_ms = TG_JPEG_WRITE_STALL_MS;
     }
     if (io_info(io, nonce, w, h, fps, pixfmt) < 0) {
@@ -378,12 +378,12 @@ static void stream_session(io_t *io, const char *peer, uint32_t nonce, const cha
         if (mjpeg && poll(&pf, 1, 0) <= 0) writable = 0;
         if ((!mjpeg || writable) && io_stat(io, &acc, &cnt) < 0) { end = "the viewer stopped reading"; break; }
         cast_frame *f = NULL;
+        if (mjpeg) cast_skip_to_latest(v);
         int r = cast_next(v, &f, 20);
         if (r < 0) { end = cast_why(v); break; }
         if (r == 0) continue;
-        if (mjpeg && !writable) {
+        if (mjpeg && !writable && poll(&pf, 1, 0) <= 0) {
             cast_unref(f);
-            cast_skip_to_latest(v);
             continue;
         }
         uint8_t head[12];

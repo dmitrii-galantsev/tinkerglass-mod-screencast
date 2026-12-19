@@ -3,7 +3,7 @@
  * analog.c: the clean analog picture of the Analog mod (contract "analog_api", copied from the
  * Analog mod's "cast") as a Screen Cast source. Connects to run/analog/cast.sock, receives the
  * shared-memory ring as one memfd (SCM_RIGHTS), reads the newest completed NV12 frame (skipping
- * stale ones), encodes it as baseline JPEG with adaptive quality toward target_kbps, and publishes
+ * stale ones), encodes it as baseline JPEG under rate.c's quality, size and bitrate, and publishes
  * it into the fan-out ring. No frame queues toward a viewer: each JPEG is independent and the ring
  * keeps the newest frames.
  */
@@ -17,6 +17,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
@@ -26,6 +27,7 @@
 #include "bridge.h"
 #include "fanout.h"
 #include "jpeg.h"
+#include "rate.h"
 
 typedef struct {
     uint32_t magic, version, slots, width, height, stride, slot_size, fps;
@@ -52,8 +54,8 @@ static struct {
     atomic_ulong callbacks, dropped;
     uint8_t *enc;
     size_t enc_cap;
-    int quality;
-    int target_bytes;
+    uint8_t *small;         /* a half-size NV12 frame */
+    rate_t rate;
 } A;
 
 static size_t align_up(size_t n, size_t a) { return (n + a - 1) & ~(a - 1); }
@@ -70,22 +72,30 @@ static void wake_thread(void) {
     if (A.wake[1] >= 0) (void)!write(A.wake[1], &c, 1);
 }
 
-static void tune_quality(long n) {
-    const int target = A.target_bytes;
-    if (n > target * 11 / 10) {
-        int step = (int)((n - target) * 8 / (target > 0 ? target : 1));
-        if (step < 1) step = 1;
-        if (step > 8) step = 8;
-        A.quality -= step;
-    } else if (n < target * 3 / 4) {
-        A.quality += 2;
+/* w x h NV12 to w/2 x h/2 (both even), each output pixel the mean of 2x2. */
+static void halve(const uint8_t *src, int stride, int w, int h, uint8_t *dst) {
+    const int hw = w / 2, hh = h / 2;
+    for (int y = 0; y < hh; y++) {
+        const uint8_t *a = src + (size_t)(2 * y) * stride, *b = a + stride;
+        uint8_t *d = dst + (size_t)y * hw;
+        for (int x = 0; x < hw; x++) d[x] = (uint8_t)((a[2 * x] + a[2 * x + 1] + b[2 * x] + b[2 * x + 1] + 2) >> 2);
     }
-    if (A.quality < TG_JPEG_QUALITY_MIN) A.quality = TG_JPEG_QUALITY_MIN;
-    if (A.quality > TG_JPEG_QUALITY_MAX) A.quality = TG_JPEG_QUALITY_MAX;
+    const uint8_t *uv = src + (size_t)stride * h;
+    uint8_t *duv = dst + (size_t)hw * hh;
+    for (int y = 0; y < hh / 2; y++) {
+        const uint8_t *a = uv + (size_t)(2 * y) * stride, *b = a + stride;
+        uint8_t *d = duv + (size_t)y * hw;
+        for (int x = 0; x < hw / 2; x++) {
+            d[2 * x] = (uint8_t)((a[4 * x] + a[4 * x + 2] + b[4 * x] + b[4 * x + 2] + 2) >> 2);
+            d[2 * x + 1] = (uint8_t)((a[4 * x + 1] + a[4 * x + 3] + b[4 * x + 1] + b[4 * x + 3] + 2) >> 2);
+        }
+    }
 }
 
 static void *analog_thread(void *unused) {
     (void)unused;
+    /* the encoder must yield to the Analog decoder and to DJI's UI on the same cores */
+    (void)setpriority(PRIO_PROCESS, (id_t)gettid(), 10);
     uint32_t last = 0;
     for (;;) {
         if (atomic_load_explicit(&A.stop, memory_order_acquire)) break;
@@ -115,20 +125,30 @@ static void *analog_thread(void *unused) {
             atomic_fetch_add_explicit(&A.dropped, 1, memory_order_relaxed);
             continue;
         }
+        if (!rate_admit(&A.rate, now_us())) {
+            atomic_fetch_add_explicit(&A.dropped, 1, memory_order_relaxed);
+            continue;
+        }
         const uint8_t *nv12 = A.map + off + A.data_off;
-        long n = jpeg_encode_nv12(nv12, (int)A.stride, nv12 + (size_t)A.stride * A.height, (int)A.stride,
-                                  (int)A.width, (int)A.height, A.quality, A.enc, A.enc_cap);
+        int w = (int)A.width, h = (int)A.height, stride = (int)A.stride;
+        if (A.rate.half) {
+            halve(nv12, stride, w, h, A.small);
+            nv12 = A.small;
+            w /= 2;
+            h /= 2;
+            stride = w;
+        }
+        long n = jpeg_encode_nv12(nv12, stride, nv12 + (size_t)stride * h, stride, w, h, A.rate.quality, A.enc, A.enc_cap);
         if (atomic_load_explicit(&s->seq, memory_order_acquire) != seq) {
             atomic_fetch_add_explicit(&A.dropped, 1, memory_order_relaxed);
             continue;
         }
-        if (n <= 0 || (size_t)n > A.enc_cap) {
-            A.quality -= 12;
-            if (A.quality < TG_JPEG_QUALITY_MIN) A.quality = TG_JPEG_QUALITY_MIN;
+        if (n <= 0) n = (long)A.enc_cap;       /* charged as the largest frame, so quality falls */
+        rate_spent(&A.rate, n);
+        if ((size_t)n >= A.enc_cap) {
             atomic_fetch_add_explicit(&A.dropped, 1, memory_order_relaxed);
             continue;
         }
-        tune_quality(n);
         cast_frame *f = cast_frame_new((size_t)n);
         if (!f) {
             atomic_fetch_add_explicit(&A.dropped, 1, memory_order_relaxed);
@@ -137,8 +157,8 @@ static void *analog_thread(void *unused) {
         memcpy(f->data, A.enc, (size_t)n);
         f->pts_us = s->pts_us;
         f->key = 1;
-        f->w = (int)A.width;
-        f->h = (int)A.height;
+        f->w = w;
+        f->h = h;
         cast_publish(f);
         atomic_fetch_add_explicit(&A.callbacks, 1, memory_order_relaxed);
     }
@@ -157,13 +177,36 @@ static void close_objects(void) {
     A.wake[0] = A.wake[1] = -1;
     free(A.enc);
     A.enc = NULL;
+    free(A.small);
+    A.small = NULL;
+}
+
+/* Without a signal the Analog mod publishes a frame a second at most, or none: a black first frame gives the viewer
+ * the picture's shape at once. */
+static int publish_black(void) {
+    const size_t luma = (size_t)A.stride * A.height;
+    uint8_t *nv12 = malloc(luma * 3 / 2);
+    if (!nv12) return -1;
+    memset(nv12, 16, luma);
+    memset(nv12 + luma, 128, luma / 2);
+    long len = jpeg_encode_nv12(nv12, (int)A.stride, nv12 + luma, (int)A.stride, (int)A.width, (int)A.height,
+                                TG_JPEG_QUALITY_START, A.enc, A.enc_cap);
+    free(nv12);
+    if (len <= 0) return -1;
+    cast_frame *f = cast_frame_new((size_t)len);
+    if (!f) return -1;
+    memcpy(f->data, A.enc, (size_t)len);
+    f->pts_us = now_us();
+    f->key = 1;
+    f->w = (int)A.width;
+    f->h = (int)A.height;
+    cast_publish(f);
+    return 0;
 }
 
 int analog_open(int scale, int fps, char *why, size_t n) {
-    if (scale || fps) {
-        snprintf(why, n, "the analog stream has the size and rate the goggles publish: scale and fps must be 0");
-        return -1;
-    }
+    (void)scale;
+    (void)fps;
     memset(&A, 0, sizeof A);
     A.sock = A.fd = A.wake[0] = A.wake[1] = -1;
     char path[300];
@@ -249,13 +292,18 @@ int analog_open(int scale, int fps, char *why, size_t n) {
     A.slot_size = hdr->slot_size;
     A.enc_cap = (size_t)TG_JPEG_MAX_BYTES;
     A.enc = malloc(A.enc_cap);
-    if (!A.enc || pipe2(A.wake, O_CLOEXEC | O_NONBLOCK) < 0) {
+    A.small = malloc((size_t)A.width * A.height * 3 / 8);
+    if (!A.enc || !A.small || pipe2(A.wake, O_CLOEXEC | O_NONBLOCK) < 0) {
         snprintf(why, n, "analog: out of memory");
         close_objects();
         return -1;
     }
-    A.quality = TG_JPEG_QUALITY_START;
-    A.target_bytes = TG_JPEG_TARGET_KBPS * 1000 / 8 / TG_JPEG_FPS;
+    rate_init(&A.rate, now_us());
+    if (publish_black() < 0) {
+        snprintf(why, n, "analog: out of memory");
+        close_objects();
+        return -1;
+    }
     atomic_store(&A.callbacks, 0);
     atomic_store(&A.dropped, 0);
     atomic_store(&A.stop, 0);

@@ -502,9 +502,9 @@ void cast_skip_to_latest(cast_viewer *v) {
     pthread_mutex_lock(&g_mu);
     if (g_count) {
         cast_frame *newest = ring_at(g_count - 1);
-        if (newest->seq > v->cursor) {
-            v->dropped += (unsigned long)(newest->seq - v->cursor);
-            v->cursor = newest->seq;
+        if (newest->seq > v->cursor + 1) {
+            v->dropped += (unsigned long)(newest->seq - 1 - v->cursor);
+            v->cursor = newest->seq - 1;
             v->need_key = 0;
         }
     }

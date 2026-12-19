@@ -115,8 +115,26 @@ export function main(): void {
   let mbit = "";
   let viewers = "";
   let delay = "";
-  const redraw = () => text(statLine, [viewers, mbit, delay].filter(Boolean).join("  "));
-  const showStat = (s: Stat) => { mbit = `${((s.bytes * 8) / 1e6 / (s.intervalMs / 1000)).toFixed(1)} Mbit/s`; redraw(); };
+  let fps = "";
+  let shownCount = 0;
+  let shownSince = performance.now();
+  let videoFrames = 0;
+  const redraw = () => text(statLine, [viewers, fps, mbit, delay].filter(Boolean).join("  "));
+  const showStat = (s: Stat) => {
+    const now = performance.now();
+    let n = shownCount;
+    if (!video.hidden && video.getVideoPlaybackQuality) {
+      // MediaSource reports no frame by frame: the element counts what it painted
+      const total = video.getVideoPlaybackQuality().totalVideoFrames;
+      n = Math.max(0, total - videoFrames);
+      videoFrames = total;
+    }
+    fps = `${Math.round((n * 1000) / Math.max(1, now - shownSince))} fps`;
+    shownCount = 0;
+    shownSince = now;
+    mbit = `${((s.bytes * 8) / 1e6 / (s.intervalMs / 1000)).toFixed(1)} Mbit/s`;
+    redraw();
+  };
   const showCast = (c: CastInfo) => { viewers = c.viewers === 1 ? "1 viewer" : `${c.viewers} viewers`; redraw(); };
 
   let fatal = false;
@@ -143,7 +161,7 @@ export function main(): void {
       showCard(card, "This browser cannot play this video.", why);
       void cast.stop("not playable here");
     };
-    const live = () => { shownOnce = shownNow = true; setChip("live", "live"); };
+    const live = () => { shownCount++; shownOnce = shownNow = true; setChip("live", "live"); };
     let flush: ReturnType<typeof setInterval> | null = null;
     if (cast.info.pixfmt === PIXFMT.MJPEG) {
       document.documentElement.dataset.player = "jpeg";
@@ -151,7 +169,7 @@ export function main(): void {
       canvas.hidden = false;
       const p = new JpegPlayer(canvas, fail, {
         shown: (pts) => { shownPts = () => pts; live(); },
-      });
+      }, { w: cast.info.w, h: cast.info.h });
       cast.onFrame = (data, ptsUs) => { void p.push(data, ptsUs); };
       output = p;
     } else if (webCodecs) {

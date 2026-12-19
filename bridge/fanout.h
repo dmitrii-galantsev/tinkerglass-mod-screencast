@@ -45,8 +45,9 @@ cast_viewer *cast_join(const char *kind, const char *addr, uint32_t pixfmt, int 
 int  cast_next(cast_viewer *v, cast_frame **out, int ms);   /* 1 (release it), 0 none in ms, -1 ended (cast_why) */
 void cast_unref(cast_frame *f);
 void cast_restart(cast_viewer *v);
-/* Drop what this viewer has not taken and start at the newest frame (a sender that is behind). */
-void cast_skip_to_latest(cast_viewer *v);                /* resume at the next key frame */
+/* Drop what this viewer has not taken but the newest frame, which cast_next returns next: only for
+ * sources whose every frame is a key frame (MJPEG). */
+void cast_skip_to_latest(cast_viewer *v);
 void cast_counters(cast_viewer *v, lv_counters_t *c);
 void cast_info(const cast_viewer *v, int *w, int *h, int *fps);
 int  cast_scale(const cast_viewer *v);            /* the drone source's scale it was served at; 1 for H.264 */
