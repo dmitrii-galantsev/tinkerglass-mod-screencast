@@ -36,7 +36,7 @@ export interface SoakSample {
 
 const sleep = (ms: number) => new Promise((ok) => setTimeout(ok, ms));
 
-class Cdp {
+export class Cdp {
   private id = 0;
   private readonly waiting = new Map<number, (v: unknown) => void>();
   readonly events: { method: string; params: Record<string, unknown> }[] = [];
@@ -60,6 +60,37 @@ class Cdp {
     return new Promise((ok) => this.waiting.set(id, ok as (v: unknown) => void));
   }
   close() { this.ws.close(); }
+}
+
+/** A headless Chromium on about:blank, driven over the DevTools protocol; `close` ends it. */
+export async function launchPage(chromium: string, o: { w?: number; h?: number } = {}): Promise<{ cdp: Cdp; close: () => Promise<void> }> {
+  const profile = mkdtempSync(join(tmpdir(), "tg-viewer-chromium-"));
+  const proc = spawn(chromium, ["--headless=new", "--no-sandbox", "--disable-gpu", "--mute-audio", "--no-first-run",
+    "--autoplay-policy=no-user-gesture-required", "--remote-debugging-port=0", `--user-data-dir=${profile}`,
+    `--window-size=${o.w ?? 800},${o.h ?? 450}`, "about:blank"], { stdio: "ignore" });
+  const close = async () => {
+    proc.kill("SIGTERM");
+    await sleep(300);
+    if (proc.exitCode === null) proc.kill("SIGKILL");
+    rmSync(profile, { recursive: true, force: true });
+  };
+  try {
+    let wsUrl = "";
+    for (let i = 0; i < 100 && !wsUrl; i++) {
+      await sleep(100);
+      try {
+        const port = readFileSync(join(profile, "DevToolsActivePort"), "utf8").split("\n")[0];
+        const list = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json() as { type: string; webSocketDebuggerUrl: string }[];
+        wsUrl = list.find((t) => t.type === "page")?.webSocketDebuggerUrl ?? "";
+      } catch { /* not up yet */ }
+    }
+    if (!wsUrl) throw new Error("the browser did not answer on the DevTools port");
+    const cdp = await Cdp.open(wsUrl);
+    return { cdp, close: async () => { cdp.close(); await close(); } };
+  } catch (e) {
+    await close();
+    throw e;
+  }
 }
 
 export async function runBrowser(chromium: string, o: { shot?: string; timeoutMs?: number; path?: string; w?: number; h?: number;

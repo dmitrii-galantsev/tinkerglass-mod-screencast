@@ -181,7 +181,7 @@ Screen Cast panel watches over USB or the bridge's HTTP stream, and browsers use
   /cast/stream?nonce=` is the wire stream above and `GET /cast/live.h264` is the stream as raw
   Annex B for ffplay, VLC or OBS, from the next key frame. HTTP viewers count toward
   `viewers_max` and appear in the status file as `web`. Every answer requires `Host` to be the
-  link's address (else `421`), accepts only `GET` (`405`), answers `404` for other paths, and
+  link's address (else `421`), accepts only `GET` (`405`) but for the audience pick below, answers `404` for other paths, and
   drops a head over `http_head_bytes` (2048) or slower than `http_head_ms` (2 s). CORS is echoed
   only for `https://` origins and `http://localhost` / `http://127.0.0.1`. While the listener is
   bound the bridge writes `run/screencast/portal` (the port it really is bound to) for the captive
@@ -276,6 +276,36 @@ at 640x480 (4:3) or 640x360 (16:9), as baseline JPEG frames (`bridge/jpeg.c`; IN
   30 get every second frame. An unpicked 60 falls back to 30 for the page's session when its JPEG link
   delivers fewer than `jpeg.fps_fallback` frames for `h264.switch_ms`; H.264 keeps its bitrate at 60
   (half a second between key frames, `h264.key_ms`).
+
+## Audience
+
+With the Analog mod's Audience view running (its tile mosaic is the analog picture, a 640x480 frame), the
+bridge lists the tiles and lets a browser pick one (`bridge/audience.c`, contract `audience_api`).
+
+- `GET /cast/audience`: `200` with `{"tiles":[{"slot":0,"band":"R","ch":1,"mhz":5658,"state":"live","dbm":-52,"age_ms":140}],"selected":2}`
+  read from `run/analog/audience.status` (state is `live`, `stale` or `none`); `404` when the file is absent,
+  older than `stale_ms` (5 s: a child that died leaves it behind), or not what the Analog mod's contract describes.
+  No thread and no cache: every request reads the file.
+- `POST /cast/audience/pick?slot=N`: sends `pick N` on `run/analog/audience.sock` (the memfd greeting the child
+  sends on connect is taken and dropped) and answers `204`; `400` for a slot that is not one of the tiles now
+  listed, `404` with no audience, `503` when the child did not take it. It changes what the goggles show, so it
+  asks what the Network mod's control routes ask of a browser: the header `X-Tinkerglass-Control: 1` and an
+  `Origin`, when one is sent, that is the page's own (`http://<Host>`), else `403`. A page on another origin
+  cannot send the header without a preflight, which the bridge never answers. The bridge has no PIN (its stream
+  is open to the link by design), so anything on the link that sends the header can pick; that is as far as
+  this goes without the Network mod's sessions.
+- **Viewer** (`web/viewer/audience.ts`): while `/api/cast` says the analog picture is shown, the page asks
+  `/cast/audience` once a second. On `200` each tile gets its label (`R5 5806`), a state dot (filled green
+  live, amber last picture, ring no signal) and four signal bars over the picture, at the rectangles of the
+  contract scaled to the letterboxed picture; the tile is one button (the whole tile is the tap target,
+  keyboard works), and a tap posts the pick and steps the tiles aside for 3 s while the picture changes. A tap
+  on a tile is not the page's full screen toggle. Text is 16 px at least (the page's chip scale). Nothing is
+  drawn on `404`. The page on the goggles and the page the hosted app embeds are this one page; the hosted
+  `/screen` player has no tiles (its own page, a cross-origin pick would need the bridge to answer a
+  preflight).
+- Host tests: `test/audience_test.c` (reader, malformed files, the pick against a fake child with the memfd
+  greeting), `test/audience.test.ts` (the routes in the real bridge), `test/audience-viewer.test.ts` (tile
+  geometry; with `TG_VIEWER_CHROMIUM`, a click inside tile 5 of an 8-tile mosaic posts `slot=5`).
 
 ## Phones in the browser
 

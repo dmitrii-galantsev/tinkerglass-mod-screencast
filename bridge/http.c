@@ -25,6 +25,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "audience.h"
 #include "bridge.h"
 #include "fanout.h"
 #include "http.h"
@@ -66,6 +67,8 @@ static const char *reason(int code) {
     case 200: return "OK";
     case 400: return "Bad Request";
     case 404: return "Not Found";
+    case 204: return "No Content";
+    case 403: return "Forbidden";
     case 405: return "Method Not Allowed";
     case 421: return "Misdirected Request";
     default: return "Service Unavailable";
@@ -102,6 +105,8 @@ typedef struct {
     size_t host_n;
     const char *origin;
     size_t origin_n;
+    const char *control;
+    size_t control_n;
 } req_t;
 
 /* The head including its closing blank line, or -1: larger than http_head_bytes, slower than
@@ -142,7 +147,7 @@ static int printable(const char *p, size_t n) {
 static int name_is(const char *l, size_t n, const char *name) { return strlen(name) == n && !strncasecmp(l, name, n); }
 
 /* 0, or -1 when the head is not a well formed HTTP/1.x request: a NUL or a bare CR or LF, a request
- * line that is not METHOD SP TARGET SP HTTP/1.x, a folded or nameless header, a second Host or Origin. */
+ * line that is not METHOD SP TARGET SP HTTP/1.x, a folded or nameless header, a second Host, Origin or control header. */
 static int req_parse(const char *b, size_t hn, req_t *r) {
     memset(r, 0, sizeof *r);
     for (size_t i = 0; i < hn; i++) {
@@ -183,6 +188,10 @@ static int req_parse(const char *b, size_t hn, req_t *r) {
             if (r->origin) return -1;
             r->origin = v;
             r->origin_n = vn;
+        } else if (name_is(l, nn, "X-Tinkerglass-Control")) {
+            if (r->control) return -1;
+            r->control = v;
+            r->control_n = vn;
         }
     }
     return 0;
@@ -341,6 +350,44 @@ static void api_ping(io_t *io, const char *target, const char *origin) {
     char body[96];
     int k = snprintf(body, sizeof body, "{\"t\":%llu,\"device_us\":%llu}", (unsigned long long)t, (unsigned long long)now_us());
     if (k > 0 && (size_t)k < sizeof body) answer(io, 200, "application/json", origin, body, (size_t)k);
+}
+
+/* GET /cast/audience: the tiles the Analog mod's Audience view shows; 404 while it does not run. */
+static void api_audience(io_t *io, const char *origin) {
+    char body[1536];
+    int k = audience_json(body, sizeof body, NULL);
+    if (k > 0) answer(io, 200, "application/json", origin, body, (size_t)k);
+    else answer_text(io, 404, origin, "no audience\n");
+}
+
+/* POST /cast/audience/pick?slot=N changes what the goggles show, so it takes what the Network mod's control
+ * routes take of a browser (X-Tinkerglass-Control: 1: a page on another origin cannot send it without a
+ * preflight, which this bridge never answers) and an Origin, when sent, that is this page's own. The bridge
+ * has no PIN: its stream is open to the link by design. */
+static void api_audience_pick(io_t *io, const req_t *rq, const char *target, const char *origin) {
+    if (!rq->control || rq->control_n != 1 || rq->control[0] != '1') {
+        answer_text(io, 403, origin, "forbidden\n");
+        return;
+    }
+    if (rq->origin) {
+        char want[ORIGIN_MAX];
+        int k = snprintf(want, sizeof want, "http://%.*s", (int)rq->host_n, rq->host);
+        if (k <= 0 || (size_t)k >= sizeof want || rq->origin_n != (size_t)k || memcmp(rq->origin, want, (size_t)k)) {
+            answer_text(io, 403, origin, "forbidden\n");
+            return;
+        }
+    }
+    uint64_t slot = 0;
+    if (query_u(target, "slot", TG_AUDIENCE_API_TILES_MAX - 1, &slot) <= 0) {
+        answer_text(io, 400, origin, "slot is the tile's number\n");
+        return;
+    }
+    switch (audience_pick((unsigned)slot)) {
+    case AUDIENCE_PICKED: answer(io, 204, "text/plain; charset=utf-8", origin, NULL, 0); break;
+    case AUDIENCE_NONE: answer_text(io, 404, origin, "no audience\n"); break;
+    case AUDIENCE_BAD_SLOT: answer_text(io, 400, origin, "slot is the tile's number\n"); break;
+    default: answer_text(io, 503, origin, "the audience did not take it\n"); break;
+    }
 }
 
 static void viewer_page(io_t *io, const char *origin) {
@@ -517,18 +564,23 @@ static void serve_one(io_t *io, const char *peer, const char *ip) {
         answer_text(io, 421, cors, "this bridge answers only on the link's address\n");
         return;
     }
-    if (strcmp(rq.method, "GET")) {
-        answer_text(io, 405, cors, "this bridge is read-only: GET only\n");
-        return;
-    }
     char path[TARGET_MAX];
     size_t pl = strcspn(rq.target, "?");
     memcpy(path, rq.target, pl);
     path[pl] = 0;
+    if (!strcmp(rq.method, "POST") && !strcmp(path, "/cast/audience/pick")) {
+        api_audience_pick(io, &rq, rq.target, cors);
+        return;
+    }
+    if (strcmp(rq.method, "GET")) {
+        answer_text(io, 405, cors, "this bridge is read-only: GET only\n");
+        return;
+    }
     uint64_t nonce = 0;
     if (!strcmp(path, "/")) viewer_page(io, cors);
     else if (!strcmp(path, "/api/cast")) api_cast(io, cors);
     else if (!strcmp(path, "/api/ping")) api_ping(io, rq.target, cors);
+    else if (!strcmp(path, "/cast/audience")) api_audience(io, cors);
     else if (!strcmp(path, "/cast/stream")) {
         int mode, codec, fps;
         if (stream_choice(rq.target, &mode, &codec, &fps) < 0) {
