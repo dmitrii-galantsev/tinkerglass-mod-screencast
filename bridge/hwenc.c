@@ -42,8 +42,18 @@ static struct {
     int sock, shm;
     uint8_t *map;
     size_t in_bytes, out_bytes;
-    int failed[2];              /* by kind: not tried again in this bridge */
+    int failed[2];              /* by kind: helpers that failed in this bridge run */
 } W = { .pid = -1, .sock = -1, .shm = -1 };
+
+/* the helper of kind beside the bridge's binary: 0 when it is there to run */
+static int helper_path(int kind, char *out, size_t n) {
+    char exe[256];
+    const ssize_t k = readlink("/proc/self/exe", exe, sizeof exe - 1);
+    if (k <= 0) return -1;
+    exe[k] = 0;
+    snprintf(out, n, "%s/%s", dirname(exe), kind == HWENC_H264 ? TG_H264_HELPER : TG_JPEG_HARDWARE_HELPER);
+    return access(out, X_OK) == 0 ? 0 : -1;
+}
 
 static void helper_stop(void) {
     if (W.sock >= 0) close(W.sock);
@@ -80,7 +90,7 @@ static int32_t quantizer(int quality) {
 
 static void give_up(const char *why) {
     fprintf(stderr, "[screencast] hardware %s: %s\n", W.kind == HWENC_H264 ? "H.264" : "JPEG", why);
-    W.failed[W.kind] = 1;
+    W.failed[W.kind]++;
     helper_stop();
 }
 
@@ -136,16 +146,13 @@ static const cast_encoder_t hw_h264 = { SCREENCAST_PIXFMT_H264, 0, h264_frame };
 const cast_encoder_t *hwenc_start(int kind, int max_w, int max_h, int fps, int kbps) {
     if (kind == HWENC_JPEG && !TG_JPEG_HARDWARE) return NULL;
     if (kind == HWENC_H264 && !TG_H264_HARDWARE) return NULL;
-    if (W.failed[kind] || W.sock >= 0) return NULL;
+    /* a JPEG helper that failed once is not tried again; an H.264 one that crashed gets the next source */
+    const int tries = kind == HWENC_H264 ? TG_H264_TRIES : 1;
+    if (W.failed[kind] >= tries || W.sock >= 0) return NULL;
     const char *off = getenv(kind == HWENC_H264 ? "TG_SCREENCAST_HWH264" : "TG_SCREENCAST_HWJPEG");
     if (off && !strcmp(off, "0")) return NULL;
-    char exe[256];
-    const ssize_t n = readlink("/proc/self/exe", exe, sizeof exe - 1);
-    if (n <= 0) return NULL;
-    exe[n] = 0;
     char helper[300];
-    snprintf(helper, sizeof helper, "%s/%s", dirname(exe), kind == HWENC_H264 ? TG_H264_HELPER : TG_JPEG_HARDWARE_HELPER);
-    if (access(helper, X_OK) != 0) return NULL;
+    if (helper_path(kind, helper, sizeof helper) < 0) return NULL;
 
     W.kind = kind;
     W.in_bytes = ((size_t)max_w * max_h * 3 / 2 + 4095) & ~(size_t)4095;
@@ -194,6 +201,15 @@ const cast_encoder_t *hwenc_start(int kind, int max_w, int max_h, int fps, int k
     }
     fprintf(stderr, "[screencast] hardware %s encoder ready\n", kind == HWENC_H264 ? "H.264" : "JPEG");
     return kind == HWENC_H264 ? &hw_h264 : &hw_jpeg;
+}
+
+int hwenc_usable(int kind) {
+    const char *off = getenv(kind == HWENC_H264 ? "TG_SCREENCAST_HWH264" : "TG_SCREENCAST_HWJPEG");
+    if (off && !strcmp(off, "0")) return 0;
+    char helper[300];
+    if (helper_path(kind, helper, sizeof helper) < 0) return 0;
+    if (kind == HWENC_H264) return TG_H264_HARDWARE && W.failed[kind] < TG_H264_TRIES;
+    return TG_JPEG_HARDWARE && W.failed[kind] < 1;
 }
 
 void hwenc_stop(void) {

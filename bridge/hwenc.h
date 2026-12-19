@@ -18,8 +18,10 @@ typedef struct { int32_t size; uint32_t flags; } hwenc_reply_t;
 /* Starts the helper of kind (beside the bridge's binary) for frames up to max_w x max_h; an H.264
  * one runs at fps and starts at kbps. The encoder, or NULL when the hardware is not there or did not
  * answer (the caller encodes JPEG on the CPU). A JPEG helper that fails later is stopped and its
- * frames go to the CPU encoder; an H.264 one that fails ends the source (its viewers come back to
- * JPEG). */
+ * frames go to the CPU encoder; an H.264 one that fails ends the source, and the next source starts
+ * another (contract h264.tries per bridge run). */
 const cast_encoder_t *hwenc_start(int kind, int max_w, int max_h, int fps, int kbps);
 void hwenc_stop(void);
+/* 0 once the helper of kind has failed as often as a bridge run allows, or the contract turns it off */
+int hwenc_usable(int kind);
 #endif

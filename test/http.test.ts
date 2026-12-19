@@ -202,7 +202,7 @@ async function watch(g: Goggles, target: string, nonce = 7) {
 const NUMERIC = ["wire", "w", "h", "fps", "viewers", "viewers_max"] as const;
 function checkCast(text: string): Record<string, unknown> {
   const j = JSON.parse(text) as Record<string, unknown>;
-  assert.deepEqual(Object.keys(j), ["app", "version", "wire", "state", "source", "picture", "w", "h", "fps", "viewers", "viewers_max", "usb", "stream", "raw"]);
+  assert.deepEqual(Object.keys(j), ["app", "version", "wire", "state", "source", "codec", "picture", "w", "h", "fps", "viewers", "viewers_max", "usb", "stream", "raw"]);
   assert.equal(j.app, "screencast");
   assert.equal(j.version, (JSON.parse(readFileSync(join(MOD, "mod.json"), "utf8")) as { version: string }).version,
     "http.h's TG_HTTP_APP_VERSION follows mod.json");
@@ -213,6 +213,8 @@ function checkCast(text: string): Record<string, unknown> {
   assert.ok(j.source === null || j.source === "h264" || j.source === "nv12" || j.source === "mjpeg");
   assert.ok(j.picture === null || j.picture === "liveview" || j.picture === "drone" || j.picture === "analog");
   assert.equal(j.picture === null, j.source === null);
+  const codecOf: Record<string, string> = { h264: "h264", nv12: "nv12", mjpeg: "jpeg" };
+  assert.equal(j.codec, j.source === null ? null : codecOf[j.source as string], "codec names what viewers get now");
   assert.equal(typeof j.usb, "boolean");
   assert.equal(j.state === "live", j.source !== null);
   return j;

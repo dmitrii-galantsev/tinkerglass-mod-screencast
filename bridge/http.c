@@ -290,6 +290,14 @@ static const char *format_json(const cast_state_t *s) {
     return "\"h264\"";
 }
 
+/* the codec viewers get now, in words a page shows */
+static const char *codec_json(const cast_state_t *s) {
+    if (!s->live) return "null";
+    if (s->pixfmt == SCREENCAST_PIXFMT_NV12) return "\"nv12\"";
+    if (s->pixfmt == SCREENCAST_PIXFMT_MJPEG) return "\"jpeg\"";
+    return "\"h264\"";
+}
+
 static const char *picture_json(const cast_state_t *s) {
     if (!s->live) return "null";
     if (s->src == CAST_DRONE) return "\"drone\"";
@@ -306,10 +314,11 @@ static void api_cast(io_t *io, const char *origin) {
     for (int i = 0; i < n; i++) usb |= !strcmp(p[i].kind, "USB");
     char body[512];
     int k = snprintf(body, sizeof body,
-                     "{\"app\":\"screencast\",\"version\":\"%s\",\"wire\":%u,\"state\":\"%s\",\"source\":%s,\"picture\":%s,"
+                     "{\"app\":\"screencast\",\"version\":\"%s\",\"wire\":%u,\"state\":\"%s\",\"source\":%s,\"codec\":%s,\"picture\":%s,"
                      "\"w\":%d,\"h\":%d,\"fps\":%d,\"viewers\":%d,\"viewers_max\":%d,\"usb\":%s,"
                      "\"stream\":\"/cast/stream\",\"raw\":\"/cast/live.h264\"}",
-                     TG_HTTP_APP_VERSION, (unsigned)SCREENCAST_VERSION, s.live ? "live" : "idle", format_json(&s), picture_json(&s),
+                     TG_HTTP_APP_VERSION, (unsigned)SCREENCAST_VERSION, s.live ? "live" : "idle", format_json(&s), codec_json(&s),
+                     picture_json(&s),
                      s.w, s.h, s.fps,
                      s.viewers, TG_CAST_NET_VIEWERS_MAX, usb ? "true" : "false");
     if (k > 0 && (size_t)k < sizeof body) answer(io, 200, "application/json", origin, body, (size_t)k);

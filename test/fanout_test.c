@@ -461,6 +461,81 @@ static void test_lifecycle(void) {
     finish("lifecycle");
 }
 
+/* A viewer that asks for H.264 of the analog picture while it runs as JPEG: the JPEG viewers end with
+ * switch_why, the source reopens for H.264 and they come back to it. A source that was asked for
+ * H.264 and runs JPEG (no encoder) is never restarted, so asking again cannot make it flap. */
+static cast_viewer *join_analog(int codec, char *why) {
+    return cast_join_source("HTTP", "127.0.0.1", CAST_ANALOG, codec, 0, 0, why, 200);
+}
+/* the viewer's frames until it ends: -1 */
+static int drain(cast_viewer *v) {
+    cast_frame *f = NULL;
+    int r;
+    for (int i = 0; i < 1000 && (r = cast_next(v, &f, 2000)) == 1; i++) cast_unref(f);
+    return r;
+}
+static cast_viewer *g_switcher;
+static void *switch_join(void *unused) {
+    (void)unused;
+    char why[200] = "";
+    g_switcher = join_analog(CAST_CODEC_H264, why);
+    return NULL;
+}
+
+static void test_switch(void) {
+    reset();
+    char why[200] = "";
+    const int opens0 = atomic_load(&g_analog_opens);
+    cast_frame *f = NULL;
+    cast_viewer *a = join_analog(CAST_CODEC_JPEG, why);
+    cast_viewer *b = join_analog(CAST_CODEC_ANY, why);
+    assert(a && b && cast_pixfmt(a) == SCREENCAST_PIXFMT_MJPEG);
+    assert(cast_next(a, &f, 2000) == 1);
+    cast_unref(f);
+
+    pthread_t t;
+    assert(pthread_create(&t, NULL, switch_join, NULL) == 0);
+    assert(drain(a) == -1 && !strcmp(cast_why(a), TG_H264_SWITCH_WHY));
+    assert(drain(b) == -1 && !strcmp(cast_why(b), TG_H264_SWITCH_WHY));
+    cast_leave(a);
+    cast_leave(b);
+    pthread_join(t, NULL);
+    cast_viewer *c = g_switcher;
+    assert(c && cast_pixfmt(c) == SCREENCAST_PIXFMT_H264 && atomic_load(&g_analog_opens) == opens0 + 2);
+    assert(cast_next(c, &f, 2000) == 1);
+    cast_unref(f);
+
+    /* the JPEG pages come back to the H.264 source; nobody restarts it */
+    a = join_analog(CAST_CODEC_JPEG, why);
+    cast_viewer *d = join_analog(CAST_CODEC_H264, why);
+    assert(a && d && cast_pixfmt(a) == SCREENCAST_PIXFMT_H264 && atomic_load(&g_analog_opens) == opens0 + 2);
+    cast_leave(a);
+    cast_leave(c);
+    cast_leave(d);
+    wait_closed(TG_CAST_NET_LINGER_MS + 3000);
+
+    /* no H.264 encoder: a source asked for H.264 runs JPEG and stays, whoever asks */
+    atomic_store(&g_analog_h264_usable, 0);
+    a = join_analog(CAST_CODEC_H264, why);
+    assert(a && cast_pixfmt(a) == SCREENCAST_PIXFMT_MJPEG);
+    b = join_analog(CAST_CODEC_H264, why);
+    assert(b && atomic_load(&g_analog_opens) == opens0 + 3);
+    assert(cast_next(a, &f, 2000) == 1);
+    cast_unref(f);
+    cast_leave(b);
+    cast_leave(a);
+    wait_closed(TG_CAST_NET_LINGER_MS + 3000);
+
+    /* a JPEG source while the encoder is gone (its helper failed too often): not restarted either */
+    a = join_analog(CAST_CODEC_JPEG, why);
+    b = join_analog(CAST_CODEC_H264, why);
+    assert(a && b && cast_pixfmt(b) == SCREENCAST_PIXFMT_MJPEG && atomic_load(&g_analog_opens) == opens0 + 4);
+    cast_leave(a);
+    cast_leave(b);
+    atomic_store(&g_analog_h264_usable, 1);
+    finish("switch");
+}
+
 /* ---- concurrency: run under ThreadSanitizer and AddressSanitizer ------------------------------ */
 static atomic_int g_net_now, g_net_max, g_go, g_bad;
 
@@ -560,7 +635,7 @@ int main(int argc, char **argv) {
     static const struct { const char *name; void (*fn)(void); } all[] = {
         { "shared", test_shared }, { "slow", test_slow }, { "lag", test_lag }, { "gap", test_gap }, { "nv12", test_nv12 },
         { "memory", test_low_memory }, { "ring", test_ring }, { "lifecycle", test_lifecycle }, { "race", test_race },
-        { "caprace", test_cap_race },
+        { "caprace", test_cap_race }, { "switch", test_switch },
     };
     for (size_t i = 0; i < sizeof all / sizeof all[0]; i++)
         if (!strcmp(which, all[i].name)) { all[i].fn(); return 0; }

@@ -120,7 +120,8 @@ void drone_counters(lv_counters_t *c) { memset(c, 0, sizeof *c); c->callbacks = 
 
 #ifndef TG_SIM_ANALOG     /* the simulation (test/sim) links the real analog.c */
 static atomic_int g_analog_opens, g_analog_closes;
-static atomic_int g_analog_want_keys, g_analog_codec;
+static atomic_int g_analog_want_keys, g_analog_codec, g_analog_h264_usable = 1;
+int analog_h264_usable(void) { return atomic_load(&g_analog_h264_usable); }
 void analog_want_key(void) { atomic_fetch_add(&g_analog_want_keys, 1); }
 int analog_open(int scale, int fps, int codec, char *why, size_t n) {
     (void)scale; (void)fps;
@@ -131,5 +132,9 @@ int analog_open(int scale, int fps, int codec, char *why, size_t n) {
 }
 void analog_close(void) { fake_close(); atomic_fetch_add(&g_analog_closes, 1); }
 void analog_counters(lv_counters_t *c) { memset(c, 0, sizeof *c); c->callbacks = atomic_load(&g_fake_published); c->t = now_us() - g_sample_age; }
-uint32_t analog_pixfmt(void) { return SCREENCAST_PIXFMT_MJPEG; }
+/* H.264 when the open asked for it and the fake encoder is usable, as analog.c chooses */
+uint32_t analog_pixfmt(void) {
+    if (atomic_load(&g_analog_codec) == CAST_CODEC_H264 && atomic_load(&g_analog_h264_usable)) return SCREENCAST_PIXFMT_H264;
+    return SCREENCAST_PIXFMT_MJPEG;
+}
 #endif

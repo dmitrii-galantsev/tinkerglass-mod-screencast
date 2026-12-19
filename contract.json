@@ -56,13 +56,17 @@
     "hardware_timeout_ms": 300
   },
   "h264": {
-    "$comment": "The analog picture as H.264 on the goggles' H.264 core, a second session beside DJI's liveview (bridge/hwenc.c, venc.c, h264hw_helper.c), for viewers that ask codec=h264. hardware: 1 allows it; helper: the program beside the bridge that owns the session (the core's reservation is released when its process closes the encoder). A key frame every idr_interval frames, and one for a viewer that joins or lost a frame, at most one per force_key_min_ms. The helper has start_ms to come up and timeout_ms per frame; one that misses either ends the source, and the next one is JPEG. The bitrate is the jpeg block's, from the links.",
+    "$comment": "The analog picture as H.264 on the goggles' H.264 core, a second session beside DJI's liveview (bridge/hwenc.c, venc.c, h264hw_helper.c), for viewers that ask codec=h264. hardware: 1 allows it; helper: the program beside the bridge that owns the session (the core's reservation is released when its process closes the encoder). A key frame every idr_interval frames, and one for a viewer that joins or lost a frame, at most one per force_key_min_ms. The helper has start_ms to come up and timeout_ms per frame; one that misses either ends the source, and the next one is JPEG. The bitrate is the jpeg block's, from the links. A helper that fails is started again for the next source, up to tries times in a bridge run. A plain-HTTP page starts with JPEG and asks for H.264 for the rest of its session once the bridge has offered at least switch_fps frames per second for switch_ms while fewer than switch_fps reached it (the link, not the picture, is the limit); the bridge then ends a JPEG analog source with switch_why, and its pages reconnect at once and get H.264.",
     "hardware": 1,
     "helper": "screencast_h264hw",
     "idr_interval": 15,
     "force_key_min_ms": 250,
     "start_ms": 3000,
-    "timeout_ms": 500
+    "timeout_ms": 500,
+    "tries": 3,
+    "switch_fps": 20,
+    "switch_ms": 5000,
+    "switch_why": "switching to H.264"
   },
   "analog_api": {
     "$comment": "Interface copied from the Analog mod's contract.json \"cast\" (view/cast.c; Analog 0.6.0+tg.8); pinned by mod.json requires.analog if present. run_dir and socket are under the run root (contract/device.json paths.run): Screen Cast connects, receives the frame ring as one memfd (SCM_RIGHTS), and reads clean NV12 frames (no UI, HUD or menu) published at most fps a second.",

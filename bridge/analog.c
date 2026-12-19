@@ -361,6 +361,10 @@ int analog_open(int scale, int fps, int codec, char *why, size_t n) {
     return 0;
 }
 
+int analog_h264_usable(void) {
+    return hwenc_usable(HWENC_H264);
+}
+
 uint32_t analog_pixfmt(void) {
     return A.encoder ? A.encoder->pixfmt : SCREENCAST_PIXFMT_MJPEG;
 }

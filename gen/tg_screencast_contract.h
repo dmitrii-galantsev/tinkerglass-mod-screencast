@@ -53,6 +53,10 @@
 #define TG_H264_FORCE_KEY_MIN_MS 250
 #define TG_H264_START_MS 3000
 #define TG_H264_TIMEOUT_MS 500
+#define TG_H264_TRIES 3
+#define TG_H264_SWITCH_FPS 20
+#define TG_H264_SWITCH_MS 5000
+#define TG_H264_SWITCH_WHY "switching to H.264"
 
 #define TG_ANALOG_API_RUN_DIR "analog"
 #define TG_ANALOG_API_SOCKET "cast.sock"
