@@ -82,8 +82,8 @@ them rather than a fake one.
 
 - **The bridge** connects only once a PC has said HELO and disconnects when the PC goes. Started
   for the link, it offers a stream (`tg_stream.h`, `run/screencast/stream.sock`) and serves the
-  first PC that opens it (`StreamOpen "screencast"`; the web app gives the stream a link interface
-  of its own while one is free, `tg screencast` uses its own connection). A newer Screen Cast
+  first PC that opens it (`StreamOpen "screencast"` on the client's connection: the web app's, or
+  the one `tg screencast` holds as a program of its own). A newer Screen Cast
   bridge replaces an older one through `bridge.lock`: it signals the holder through a pidfd, only
   after checking that the lock's holder is a live process running the Screen Cast bridge binary.
   A bridge that cannot write its `ready` marker offers no stream and exits at once. PC Display

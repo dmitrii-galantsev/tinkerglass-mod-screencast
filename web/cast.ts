@@ -9,9 +9,6 @@ import { hello, newNonce, PIXFMT, ping, quit, Reader, type Info, type Want } fro
 export interface CastOptions {
   /** over the link: the connection the bridge is launched on */
   link?: ControlLink | null;
-  /** opens the stream to the launched bridge; without it the stream goes on `link` (the web app
-   *  gives one on a link interface of its own while one is free) */
-  openStream?: () => Promise<Pipe>;
   /** over the network: a connection to a running bridge */
   pipe?: Pipe;
   want: Want;
@@ -84,7 +81,7 @@ async function linkStream(link: ControlLink, o: CastOptions, cancelled: Promise<
   if (typeof pid === "string" || o.signal?.aborted) throw new Error(CANCELLED);
   o.onLog?.(`bridge started (pid ${pid})`);
   const fake = seam.stream && (!seam.link || seam.link === link) ? seam.stream : null;
-  const stream = await (fake ?? o.openStream ?? (() => link.openStream(SERVICE)))();
+  const stream = await (fake ?? (() => link.openStream(SERVICE)))();
   if (o.signal?.aborted) {
     await stream.close().catch(() => {});
     throw new Error(CANCELLED);

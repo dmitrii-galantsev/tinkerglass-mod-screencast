@@ -94,15 +94,13 @@ test("no stream is opened when the launch fails", async () => {
   } finally { delete seam.stream; }
 });
 
-test("without a seam the stream goes on the launching link, or where openStream says", async () => {
+test("without a seam the stream goes on the launching link", async () => {
   const opened: string[] = [];
   const iface = () => replayStream(accessUnits(stream), { fps: 60 });
   const link = { launch: async () => ({ pid: 1 }), openStream: async (service: string) => { opened.push(`link ${service}`); return iface(); } } as unknown as CastOptions["link"];
-  let cast = await startCast({ ...opts(new Health(false)), link });
+  const cast = await startCast({ ...opts(new Health(false)), link });
   await cast.stop();
-  cast = await startCast({ ...opts(new Health(false)), link, openStream: async () => { opened.push("own"); return iface(); } });
-  await cast.stop();
-  assert.deepEqual(opened, ["link screencast", "own"]);
+  assert.deepEqual(opened, ["link screencast"]);
 });
 
 test("a link failure after the first frame is a failed cast, a stop is not", async () => {
