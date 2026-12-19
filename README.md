@@ -247,8 +247,16 @@ at 640x480 (4:3) or 640x360 (16:9), as baseline JPEG frames (`bridge/jpeg.c`; IN
   `hardware_timeout_ms` is stopped and the frames go to the CPU encoder (`bridge/jpeg.c`, NEON). Both run at
   nice 10 beside the decoder's real-time threads. Measured on the goggles per 640x480 frame: hardware about
   0.6 ms of CPU and 1.6 ms in all, CPU encoder 4 to 7 ms.
-- A hardware encoder can take the CPU encoder's place behind the same source: the ring, the rate's
-  bitrate and the fan-out's frames do not depend on JPEG.
+- **H.264** (`bridge/encoder.h`, an encoder with `independent` 0): the same source can publish H.264 from the
+  goggles' H.264 core, a second session beside DJI's liveview (measured on the goggles: 640x480 at 30 fps,
+  1.5 Mbit/s, about 5 ms from frame to access unit, the liveview's frame rate and drops unchanged). The
+  viewers join a source (liveview, drone, analog) and get its encoder's format; `/api/cast`'s `picture`
+  says which. Every frame of it is encoded and the encoder holds rate.c's bitrate, which follows the
+  links as for JPEG; a key frame every half second bounds what a lost frame costs, since a viewer whose
+  socket is full drops the frame and resumes at the next key frame (as the liveview's viewers do, at the
+  liveview's one a second). In the browser it plays like the liveview: WebCodecs where the page is a
+  secure context, else MediaSource with one frame per fragment for pictures up to 1280x720.
+  Not wired yet: the client of DJI's encoder library.
 
 ## Phones in the browser
 
