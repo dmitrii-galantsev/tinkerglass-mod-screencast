@@ -12,6 +12,7 @@ typedef struct {
     int64_t credit;         /* bytes the link may still take now; below 0 the next frame is skipped */
     uint64_t last_us;
     int kbps;               /* the bitrate now, between min_kbps and max_kbps */
+    int fps;                /* the source's frame rate: the per-frame budget is kbps over it */
     uint64_t judged_us, cut_us;
 } rate_t;
 
@@ -29,7 +30,10 @@ void rtt_watch_init(rtt_watch_t *w);
  * slack, rtt_slack_ms or rtt_var_mult times rttvar, whichever is larger. */
 int  rtt_queued(rtt_watch_t *w, uint64_t now_us, uint32_t rtt_us, uint32_t rttvar_us);
 
-void rate_init(rate_t *r, uint64_t now_us);
+void rate_init(rate_t *r, uint64_t now_us, int fps);
+/* 1 when a frame of pts_us is due at fps after the last one taken (*last_us, 0 before the first): at 30,
+ * every second of Analog's fields; a frame early by less than half a field still counts as due. */
+int  pace_take(uint64_t *last_us, uint64_t pts_us, int fps);
 /* Follows the viewers' links (rate_link_congested) into r->kbps; rate_admit does it too. */
 void rate_link(rate_t *r, uint64_t now_us);
 /* 1 when a frame may be encoded now; 0: skip it, the stream is over its bitrate. */

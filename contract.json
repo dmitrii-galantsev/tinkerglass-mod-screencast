@@ -31,7 +31,7 @@
     "up_ms": 90000
   },
   "jpeg": {
-    "$comment": "The analog source's JPEG encoder, rate control and HTTP sending (bridge/analog.c, rate.c, jpeg.c, http.c). The bitrate starts at start_kbps; every link_check_ms it falls by a fifth when a viewer's link queues (an MJPEG frame dropped because the socket was full, or the round trip above its best of the last rtt_window_ms by more than rtt_slack_ms or rtt_var_mult times the link's own round-trip variation, whichever is larger: a queue grows while it lasts, a longer path is one step, and a best that never aged read a longer path as queueing for good) and rises by step_kbps once calm_ms have passed without that, within min_kbps..max_kbps. Quality follows each frame toward the bitrate / fps, from quality_start, between quality_floor and quality_max; half_after frames over budget at the floor switch to half width and height (floor half_quality_floor), full_after small frames there switch back; frames beyond the bitrate are skipped (a token bucket holding at most burst_ms of it), so snow loses frames, not shape. max_bytes: the largest frame. An HTTP MJPEG connection takes a new frame only once less than notsent_lowat_bytes of the last is unsent (TCP_NOTSENT_LOWAT), else it drops to the newest; a write that stalls write_stall_ms ends the session. Every frame is independent (baseline JPEG 4:2:0). hardware: 1 encodes on the goggles' JPEG core through the hardware_helper program beside the bridge (bridge/hwjpeg.c), which has hardware_start_ms to come up and hardware_timeout_ms per frame; a helper that misses either is stopped and the source encodes on the CPU (bridge/jpeg.c).",
+    "$comment": "The analog source's JPEG encoder, rate control and HTTP sending (bridge/analog.c, rate.c, jpeg.c, http.c). The bitrate starts at start_kbps; every link_check_ms it falls by a fifth when a viewer's link queues (an MJPEG frame dropped because the socket was full, or the round trip above its best of the last rtt_window_ms by more than rtt_slack_ms or rtt_var_mult times the link's own round-trip variation, whichever is larger: a queue grows while it lasts, a longer path is one step, and a best that never aged read a longer path as queueing for good) and rises by step_kbps once calm_ms have passed without that, within min_kbps..max_kbps. Quality follows each frame toward the bitrate / fps, from quality_start, between quality_floor and quality_max; half_after frames over budget at the floor switch to half width and height (floor half_quality_floor), full_after small frames there switch back; frames beyond the bitrate are skipped (a token bucket holding at most burst_ms of it), so snow loses frames, not shape. max_bytes: the largest frame. An HTTP MJPEG connection takes a new frame only once less than notsent_lowat_bytes of the last is unsent (TCP_NOTSENT_LOWAT), else it drops to the newest; a write that stalls write_stall_ms ends the session. Every frame is independent (baseline JPEG 4:2:0). hardware: 1 encodes on the goggles' JPEG core through the hardware_helper program beside the bridge (bridge/hwjpeg.c), which has hardware_start_ms to come up and hardware_timeout_ms per frame; a helper that misses either is stopped and the source encodes on the CPU (bridge/jpeg.c). The analog source runs at fps, or fps_high for a viewer that asks (fps=60; Analog publishes every field then), at the highest rate any of its viewers asked: a viewer that asks higher restarts it once, lower never; a JPEG viewer that asked less gets every other frame. A plain-HTTP page on fps_high that received fewer than fps_fallback frames a second for h264.switch_ms while the source made fps_high asks for fps for the rest of its session.",
     "start_kbps": 2000,
     "min_kbps": 400,
     "max_kbps": 4000,
@@ -42,6 +42,8 @@
     "rtt_window_ms": 2000,
     "rtt_var_mult": 4,
     "fps": 30,
+    "fps_high": 60,
+    "fps_fallback": 48,
     "max_bytes": 196608,
     "quality_start": 50,
     "quality_max": 85,
@@ -58,17 +60,17 @@
     "hardware_timeout_ms": 300
   },
   "h264": {
-    "$comment": "The analog picture as H.264 on the goggles' H.264 core, a second session beside DJI's liveview (bridge/hwenc.c, venc.c, h264hw_helper.c), for viewers that ask codec=h264. hardware: 1 allows it; helper: the program beside the bridge that owns the session (the core's reservation is released when its process closes the encoder). A key frame every idr_interval frames, and one for a viewer that joins or lost a frame, at most one per force_key_min_ms. The helper has start_ms to come up and timeout_ms per frame; one that misses either ends the source, and the next one is JPEG. The bitrate is the jpeg block's, from the links. A helper that fails is started again for the next source, up to tries times in a bridge run. A plain-HTTP page starts with JPEG and asks for H.264 for the rest of its session once the bridge has offered at least switch_fps frames per second for switch_ms while fewer than switch_fps reached it (the link, not the picture, is the limit); the bridge then ends a JPEG analog source with switch_why, and its pages reconnect at once and get H.264.",
+    "$comment": "The analog picture as H.264 on the goggles' H.264 core, a second session beside DJI's liveview (bridge/hwenc.c, venc.c, h264hw_helper.c), for viewers that ask codec=h264. hardware: 1 allows it; helper: the program beside the bridge that owns the session (the core's reservation is released when its process closes the encoder). A key frame every key_ms (15 frames at 30 fps, 30 at 60), and one for a viewer that joins or lost a frame, at most one per force_key_min_ms. The helper has start_ms to come up and timeout_ms per frame; one that misses either ends the source, and the next one is JPEG. The bitrate is the jpeg block's, from the links. A helper that fails is started again for the next source, up to tries times in a bridge run. A plain-HTTP page starts with JPEG and asks for H.264 for the rest of its session once the bridge has offered at least switch_fps frames per second for switch_ms while fewer than switch_fps reached it (the link, not the picture, is the limit); the bridge then ends a JPEG analog source with switch_why, and its pages reconnect at once and get H.264. A codec picked by hand (pick=1) restarts the source with it, unless another viewer picked the running codec by hand: the first pick wins. switch_why starts every reason a switch ends a stream with.",
     "hardware": 1,
     "helper": "screencast_h264hw",
-    "idr_interval": 15,
+    "key_ms": 500,
     "force_key_min_ms": 250,
     "start_ms": 3000,
     "timeout_ms": 500,
     "tries": 3,
     "switch_fps": 20,
     "switch_ms": 5000,
-    "switch_why": "switching to H.264"
+    "switch_why": "switching to"
   },
   "analog_api": {
     "$comment": "Interface copied from the Analog mod's contract.json \"cast\" (view/cast.c; Analog 0.6.0+tg.8); pinned by mod.json requires.analog if present. run_dir and socket are under the run root (contract/device.json paths.run): Screen Cast connects, receives the frame ring as one memfd (SCM_RIGHTS), and reads clean NV12 frames (no UI, HUD or menu) published at most fps a second.",

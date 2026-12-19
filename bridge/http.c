@@ -229,7 +229,7 @@ static int query_u(const char *target, const char *key, uint64_t max, uint64_t *
             uint64_t x = 0;
             for (size_t i = 0; i < vn; i++) {
                 uint64_t d = (uint64_t)(v[i] - '0');
-                if (x > (max - d) / 10) return -1;
+                if (d > max || x > (max - d) / 10) return -1;
                 x = x * 10 + d;
             }
             *out = x;
@@ -261,12 +261,19 @@ static int query_str(const char *target, const char *key, char *out, size_t cap)
     return 0;
 }
 
-/* /cast/stream's src (0 the liveview, the default; 1 auto; 2 analog) and codec (the analog picture's:
- * jpeg, the default, or h264). -1 when either is something else. */
-static int stream_choice(const char *target, int *mode, int *codec) {
+/* /cast/stream's src (0 the liveview, the default; 1 auto; 2 analog), the analog picture's codec (jpeg,
+ * the default, or h264; pick=1: picked by hand, CAST_CODEC_PICK) and fps (30, the default, or 60). -1 when
+ * any is something else. */
+static int stream_choice(const char *target, int *mode, int *codec, int *fps) {
     char v[12];
     *mode = 0;
     *codec = CAST_CODEC_JPEG;
+    uint64_t f = 0;
+    if (query_u(target, "fps", TG_JPEG_FPS_HIGH, &f) < 0) return -1;
+    if (f && f != TG_JPEG_FPS && f != TG_JPEG_FPS_HIGH) return -1;
+    *fps = (int)f;
+    uint64_t pick = 0;
+    if (query_u(target, "pick", 1, &pick) < 0) return -1;
     int k = query_str(target, "src", v, sizeof v);
     if (k < 0) return -1;
     if (k > 0) {
@@ -276,9 +283,10 @@ static int stream_choice(const char *target, int *mode, int *codec) {
     }
     k = query_str(target, "codec", v, sizeof v);
     if (k < 0) return -1;
-    if (k == 0) return 0;
-    if (!strcmp(v, "h264")) { *codec = CAST_CODEC_H264; return 0; }
-    return strcmp(v, "jpeg") ? -1 : 0;
+    if (k > 0 && !strcmp(v, "h264")) *codec = CAST_CODEC_H264;
+    if (k > 0 && *codec != CAST_CODEC_H264 && strcmp(v, "jpeg")) return -1;
+    if (pick && k > 0) *codec |= CAST_CODEC_PICK;
+    return 0;
 }
 
 /* ---- the endpoints --------------------------------------------------------------------------- */
@@ -389,11 +397,12 @@ static void link_watch(link_watch_t *w, int fd) {
  * src=h264 (default): the liveview; src=analog: the clean analog picture (JPEG, or H.264 with a
  * hardware encoder); src=auto: the analog picture when it is there, else the liveview. A connection
  * drops frames while its socket is full so it never queues stale pictures. */
-static void stream_session(io_t *io, const char *peer, uint32_t nonce, const char *origin, int src_mode, int codec) {
+static void stream_session(io_t *io, const char *peer, uint32_t nonce, const char *origin, int src_mode, int codec,
+                           int want_fps) {
     if (answer_head(io, 200, "application/octet-stream", -1, origin) < 0) return;
     char why[200] = "";
     cast_viewer *v = NULL;
-    if (src_mode != 0) v = cast_join_source("HTTP", peer, CAST_ANALOG, codec, 0, 0, why, sizeof why);
+    if (src_mode != 0) v = cast_join_source("HTTP", peer, CAST_ANALOG, codec, 0, want_fps, why, sizeof why);
     if (!v && (src_mode == 0 || src_mode == 1)) {
         why[0] = 0;
         v = cast_join_source("HTTP", peer, CAST_LIVEVIEW, 0, 0, 0, why, sizeof why);
@@ -408,7 +417,13 @@ static void stream_session(io_t *io, const char *peer, uint32_t nonce, const cha
     (void)setsockopt(io->fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
     (void)setsockopt(io->fd, IPPROTO_TCP, TCP_NOTSENT_LOWAT, &lowat, sizeof lowat);
     io->stall_ms = TG_JPEG_WRITE_STALL_MS;
-    if (io_info(io, nonce, w, h, fps, pixfmt) < 0) {
+    /* JPEG frames stand alone: a viewer always gets the newest, and one that asked for fewer frames than
+     * the source makes (another viewer asked for more) gets every second. H.264 frames need the ones
+     * before: a frame dropped for a full socket sends this viewer on to the next key frame. */
+    const int independent = pixfmt == SCREENCAST_PIXFMT_MJPEG;
+    int pace = 0;
+    if (independent && want_fps && want_fps < fps) pace = want_fps;
+    if (io_info(io, nonce, w, h, pace ? pace : fps, pixfmt) < 0) {
         if (v) cast_leave(v);
         return;
     }
@@ -422,9 +437,7 @@ static void stream_session(io_t *io, const char *peer, uint32_t nonce, const cha
     stat_reset(&acc, &cnt);
     uint32_t seq = 0;
     const char *end = "stopped";
-    /* JPEG frames stand alone: a viewer always gets the newest. H.264 frames need the ones before: a
-     * frame dropped for a full socket sends this viewer on to the next key frame. */
-    const int independent = pixfmt == SCREENCAST_PIXFMT_MJPEG;
+    uint64_t paced_us = 0;
     link_watch_t lw = { 0, { 0, 0, 0 } };
     rtt_watch_init(&lw.rtt);
     while (!stopping()) {
@@ -438,6 +451,10 @@ static void stream_session(io_t *io, const char *peer, uint32_t nonce, const cha
         int r = cast_next(v, &f, 20);
         if (r < 0) { end = cast_why(v); break; }
         if (r == 0) continue;
+        if (pace && !pace_take(&paced_us, f->pts_us, pace)) {
+            cast_unref(f);
+            continue;
+        }
         if (!writable && poll(&pf, 1, 0) <= 0) {
             cast_unref(f);
             cast_dropped_one(v);
@@ -513,13 +530,13 @@ static void serve_one(io_t *io, const char *peer, const char *ip) {
     else if (!strcmp(path, "/api/cast")) api_cast(io, cors);
     else if (!strcmp(path, "/api/ping")) api_ping(io, rq.target, cors);
     else if (!strcmp(path, "/cast/stream")) {
-        int mode, codec;
-        if (stream_choice(rq.target, &mode, &codec) < 0) {
-            answer_text(io, 400, cors, "src is auto, analog or h264; codec is jpeg or h264\n");
+        int mode, codec, fps;
+        if (stream_choice(rq.target, &mode, &codec, &fps) < 0) {
+            answer_text(io, 400, cors, "src is auto, analog or h264; codec is jpeg or h264; fps is 30 or 60; pick is 0 or 1\n");
             return;
         }
         if (query_u(rq.target, "nonce", 0xffffffffu, &nonce) < 0) answer_text(io, 400, cors, "nonce is a 32-bit number\n");
-        else stream_session(io, peer, (uint32_t)nonce, cors, mode, codec);
+        else stream_session(io, peer, (uint32_t)nonce, cors, mode, codec, fps);
     } else if (!strcmp(path, "/cast/live.h264")) live_session(io, peer, cors);
     else answer_text(io, 404, cors, "no such resource\n");
 }

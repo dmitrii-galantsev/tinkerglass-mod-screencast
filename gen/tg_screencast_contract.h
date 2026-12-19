@@ -34,6 +34,8 @@
 #define TG_JPEG_RTT_WINDOW_MS 2000
 #define TG_JPEG_RTT_VAR_MULT 4
 #define TG_JPEG_FPS 30
+#define TG_JPEG_FPS_HIGH 60
+#define TG_JPEG_FPS_FALLBACK 48
 #define TG_JPEG_MAX_BYTES 196608
 #define TG_JPEG_QUALITY_START 50
 #define TG_JPEG_QUALITY_MAX 85
@@ -51,14 +53,14 @@
 
 #define TG_H264_HARDWARE 1
 #define TG_H264_HELPER "screencast_h264hw"
-#define TG_H264_IDR_INTERVAL 15
+#define TG_H264_KEY_MS 500
 #define TG_H264_FORCE_KEY_MIN_MS 250
 #define TG_H264_START_MS 3000
 #define TG_H264_TIMEOUT_MS 500
 #define TG_H264_TRIES 3
 #define TG_H264_SWITCH_FPS 20
 #define TG_H264_SWITCH_MS 5000
-#define TG_H264_SWITCH_WHY "switching to H.264"
+#define TG_H264_SWITCH_WHY "switching to"
 
 #define TG_ANALOG_API_RUN_DIR "analog"
 #define TG_ANALOG_API_SOCKET "cast.sock"

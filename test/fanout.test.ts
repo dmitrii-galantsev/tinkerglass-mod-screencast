@@ -38,6 +38,7 @@ for (const [what, arg] of [
   ["joins, leaves, publishes and gaps at once keep the caps and lose nothing", "race"],
   ["joins at the same moment cannot pass the cap together", "caprace"],
   ["asking for H.264 moves a JPEG analog source and its viewers to H.264, and never makes it flap", "switch"],
+  ["a codec picked by hand moves the analog source unless another viewer picked first; the rate only goes up", "pick"],
 ] as const) {
   test(what, { timeout: 60000 }, () => {
     assert.equal(execFileSync(BIN, [arg], { timeout: 50000, stdio: ["ignore", "pipe", "ignore"] }).toString().trim(), `fanout ${arg} ok`);

@@ -121,11 +121,17 @@ void drone_counters(lv_counters_t *c) { memset(c, 0, sizeof *c); c->callbacks = 
 #ifndef TG_SIM_ANALOG     /* the simulation (test/sim) links the real analog.c */
 static atomic_int g_analog_opens, g_analog_closes;
 static atomic_int g_analog_want_keys, g_analog_codec, g_analog_h264_usable = 1;
+static atomic_int g_analog_fps, g_analog_publish_fps = 60;   /* asked at open; what the fake Analog publishes */
+int analog_fps(void) {
+    const int asked = atomic_load(&g_analog_fps), most = atomic_load(&g_analog_publish_fps);
+    return asked < most ? asked : most;
+}
 int analog_h264_usable(void) { return atomic_load(&g_analog_h264_usable); }
 void analog_want_key(void) { atomic_fetch_add(&g_analog_want_keys, 1); }
 int analog_open(int scale, int fps, int codec, char *why, size_t n) {
-    (void)scale; (void)fps;
-    atomic_store(&g_analog_codec, codec);
+    (void)scale;
+    atomic_store(&g_analog_codec, CAST_CODEC(codec));
+    atomic_store(&g_analog_fps, fps);
     int rc = fake_open(FAKE_MJPEG, why, n);
     if (rc == 0) atomic_fetch_add(&g_analog_opens, 1);
     return rc;

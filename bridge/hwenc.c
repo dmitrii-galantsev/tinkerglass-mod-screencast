@@ -181,7 +181,7 @@ const cast_encoder_t *hwenc_start(int kind, int max_w, int max_h, int fps, int k
     snprintf(a[5], sizeof a[5], "%d", max_h);
     snprintf(a[6], sizeof a[6], "%d", fps);
     snprintf(a[7], sizeof a[7], "%d", kbps);
-    snprintf(a[8], sizeof a[8], "%d", TG_H264_IDR_INTERVAL);
+    snprintf(a[8], sizeof a[8], "%d", fps * TG_H264_KEY_MS / 1000);
     W.pid = fork();
     if (W.pid == 0) {
         /* only its socket and the memory cross exec: no listener of the bridge may outlive it in a helper */
