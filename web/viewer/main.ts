@@ -7,13 +7,15 @@ import { accessUnit } from "../h264.ts";
 import { canDecodeH264, H264Player } from "../player.ts";
 import { JpegPlayer } from "../jpeg.ts";
 import { PIXFMT, type Stat } from "../wire.ts";
-import { Fragments } from "./fragments.ts";
+import { BATCH_FRAMES, Fragments } from "./fragments.ts";
 import { avcC, codecOfAvcC, LEVEL_1080P, patchAvcCLevel, patchInitLevel } from "./fmp4.ts";
 import { ClockSync, latencyMs } from "./latency.ts";
 import { MsePlayer, NO_MEDIA_SOURCE, sourceKind } from "./mse.ts";
 import { keepPlaying, Watchdog, type ChipState } from "./session.ts";
 
 const FLUSH_MS = 100;
+/** up to this many pixels a picture is sent one frame per MP4 fragment */
+const SMALL_PICTURE = 1280 * 720;
 const INFO_EVERY_MS = 2000;
 
 const byId = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -174,8 +176,8 @@ export function main(): void {
       output = p;
     } else if (webCodecs) {
       document.documentElement.dataset.player = "webcodecs";
-      video.hidden = false;
-      canvas.hidden = true;
+      video.hidden = true;
+      canvas.hidden = false;
       const p = new H264Player(canvas, fail, {
         shown: (pts) => { shownPts = () => pts; live(); },
       });
@@ -192,7 +194,9 @@ export function main(): void {
         void cast.stop(`playback error: ${why}`);
       };
       const sink = new Sink(video, live, fail, appendFailed, lowerLevel);
-      const frags = new Fragments((s) => sink.push(s), cast.info, (why) => void cast.stop(why));
+      // the analog picture's small frames go one per fragment: at 30 fps a batch of 8 alone was a quarter second
+      const batch = cast.info.w * cast.info.h <= SMALL_PICTURE ? 1 : BATCH_FRAMES;
+      const frags = new Fragments((s) => sink.push(s), cast.info, (why) => void cast.stop(why), batch);
       cast.onFrame = (data, ptsUs) => frags.push(data, ptsUs);
       flush = setInterval(() => frags.flush(), FLUSH_MS);
       shownPts = () => !shownNow || frags.epochUs === null ? null : frags.epochUs + sink.currentTime * 1e6;

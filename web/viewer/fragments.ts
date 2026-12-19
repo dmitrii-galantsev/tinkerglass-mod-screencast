@@ -19,11 +19,14 @@ export class Fragments {
   private readonly h: number;
   private readonly durUs: number;
   private readonly changed: (why: string) => void;
+  private readonly batchFrames: number;
 
   /** `changed` is told when a key frame brings another SPS: the init segment no longer fits. */
+  /** batchFrames: samples per fragment; fewer cost latency less and bytes more */
   constructor(emit: (segment: Uint8Array<ArrayBuffer>) => void, info: { w: number; h: number; fps: number },
-    changed: (why: string) => void = () => {}) {
+    changed: (why: string) => void = () => {}, batchFrames = BATCH_FRAMES) {
     this.emit = emit;
+    this.batchFrames = batchFrames;
     this.changed = changed;
     this.w = info.w || 1920;
     this.h = info.h || 1080;
@@ -59,7 +62,7 @@ export class Fragments {
       this.batch = [];
     } else if (last) last.durUs = ptsUs - last.ptsUs;
     this.batch.push(sample);
-    if (this.batch.length > BATCH_FRAMES) this.flush();
+    if (this.batch.length > this.batchFrames) this.flush();
   }
 
   /** Emits every sample whose duration is known and keeps the newest. */
