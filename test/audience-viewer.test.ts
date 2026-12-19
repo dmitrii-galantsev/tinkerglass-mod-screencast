@@ -9,7 +9,9 @@ import { launchPage } from "./viewer_browser.ts";
 const tile = (slot: number, o: Partial<Tile> = {}): Tile => ({ slot, band: "R", ch: slot + 1, mhz: 5658 + slot * 37, state: "live", dbm: -52, age_ms: 100, ...o });
 const eight = { tiles: Array.from({ length: 8 }, (_, i) => tile(i)), selected: 2 };
 
-test("tiles sit where the contract says: 2x2 of 320x240 up to four, else 4x2 of 160x240", () => {
+test("tiles sit where the contract says: 2x2 of 320x240 up to four (three: one big, two small), else 4x2 of 160x240", () => {
+  assert.deepEqual([0, 1, 2].map((i) => tileRect(i, 3)), [
+    { x: 0, y: 80, w: 428, h: 320 }, { x: 428, y: 80, w: 212, h: 160 }, { x: 428, y: 240, w: 212, h: 160 }]);
   assert.deepEqual([0, 1, 2, 3].map((i) => tileRect(i, 4)), [
     { x: 0, y: 0, w: 320, h: 240 }, { x: 320, y: 0, w: 320, h: 240 }, { x: 0, y: 240, w: 320, h: 240 }, { x: 320, y: 240, w: 320, h: 240 }]);
   assert.deepEqual(tileRect(1, 2), { x: 320, y: 0, w: 320, h: 240 });

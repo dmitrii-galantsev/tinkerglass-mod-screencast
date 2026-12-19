@@ -25,8 +25,10 @@ export const HOLD_MS = 3000;
 const TILES_MAX = 8;
 const PICK_PATH = "/cast/audience/pick";
 
-/** Tile i of `count` in the 640x480 frame: up to 4 tiles 2 columns of 320x240, else 4 columns of 160x240. */
+/** Tile i of `count` in the 640x480 frame, as the Analog mod composes it: 3 tiles one 428x320 and two 212x160 beside it
+ * (the goggles' own layout), 1, 2 or 4 tiles 2 columns of 320x240, else 4 columns of 160x240. */
 export function tileRect(i: number, count: number): Rect {
+  if (count === 3) return i === 0 ? { x: 0, y: 80, w: 428, h: 320 } : { x: 428, y: 80 + (i - 1) * 160, w: 212, h: 160 };
   if (count <= 4) return { x: (i % 2) * 320, y: Math.floor(i / 2) * 240, w: 320, h: 240 };
   return { x: (i % 4) * 160, y: Math.floor(i / 4) * 240, w: 160, h: 240 };
 }
