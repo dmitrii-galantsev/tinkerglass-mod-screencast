@@ -77,6 +77,13 @@ export class FpsFallback {
   }
 }
 
+/** The page's automatic choice for one STAT, and the words its reconnect ends with. */
+export function observeAutomatic(codec: CodecSwitch, fps: FpsFallback, prefs: { codec: "auto" | Codec; fps: Fps | null }, s: Stat, pixfmt: number, nowMs: number): string | null {
+  if (prefs.codec === "auto" && codec.observe(s, pixfmt, nowMs)) return "H.264";
+  if (prefs.fps === null && fps.observe(s, pixfmt, nowMs)) return "30 fps";
+  return null;
+}
+
 /** A stream that ended for a switch (this page's or another viewer's): reconnect without the usual wait. */
 export function endedForSwitch(why: string): boolean {
   return why.startsWith(SWITCH_WHY) || why.includes(`: ${SWITCH_WHY}`);

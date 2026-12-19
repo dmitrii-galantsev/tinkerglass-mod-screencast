@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { HttpCast } from "../web/httpcast.ts";
-import { CodecSwitch, endedForSwitch, FPS_FALLBACK, FpsFallback, SWITCH_FPS, SWITCH_MS, SWITCH_WHY } from "../web/viewer/codecswitch.ts";
+import { CodecSwitch, endedForSwitch, FPS_FALLBACK, FpsFallback, observeAutomatic, SWITCH_FPS, SWITCH_MS, SWITCH_WHY } from "../web/viewer/codecswitch.ts";
 import { CODEC_KEY, FPS_KEY, loadPrefs, savePrefs, streamRequest, type Prefs } from "../web/viewer/prefs.ts";
 import { AGAIN_MAX, keepPlaying } from "../web/viewer/session.ts";
 import { PIXFMT, type Stat } from "../web/wire.ts";
@@ -137,6 +137,19 @@ test("a 30 fps picture (Analog before 60 fps, snow) does not make 60 fall back; 
   assert.equal(run(fb, Array(30).fill(stat(11, 0, 11))), null);
   assert.equal(run(fb, Array(30).fill(stat(40, 20, 40)), PIXFMT.H264), null);
   assert.equal(fb.fps, 60);
+});
+
+test("one low link chooses H.264 at 60, not H.264 and the 30 fps fallback together", () => {
+  const codec = new CodecSwitch();
+  const fps = new FpsFallback();
+  const prefs = { codec: "auto" as const, fps: null };
+  for (let second = 1; second <= 4; second++) {
+    assert.equal(observeAutomatic(codec, fps, prefs, stat(10, 50, 10), PIXFMT.MJPEG, second * 1000), null);
+  }
+  assert.equal(observeAutomatic(codec, fps, prefs, stat(10, 50, 10), PIXFMT.MJPEG, 5000), "H.264");
+  assert.equal(codec.codec, "h264");
+  assert.equal(fps.fps, 60);
+  assert.deepEqual(streamRequest(prefs, { codec: codec.codec, fps: fps.fps }), { codec: "h264", pick: false, fps: 60 });
 });
 
 /** an in-memory localStorage */

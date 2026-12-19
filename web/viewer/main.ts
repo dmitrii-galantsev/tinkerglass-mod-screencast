@@ -10,7 +10,7 @@ import { PIXFMT, type Stat } from "../wire.ts";
 import { BATCH_FRAMES, Fragments } from "./fragments.ts";
 import { avcC, codecOfAvcC, LEVEL_1080P, patchAvcCLevel, patchInitLevel } from "./fmp4.ts";
 import { ClockSync, latencyMs } from "./latency.ts";
-import { CodecSwitch, endedForSwitch, FpsFallback, SWITCH_WHY } from "./codecswitch.ts";
+import { CodecSwitch, endedForSwitch, FpsFallback, observeAutomatic, SWITCH_WHY } from "./codecswitch.ts";
 import { addControls } from "./controls.ts";
 import { loadPrefs, pageStore, savePrefs, streamRequest } from "./prefs.ts";
 import { MsePlayer, NO_MEDIA_SOURCE, sourceKind } from "./mse.ts";
@@ -149,8 +149,8 @@ export function main(): void {
     redraw();
     if (!playing) return;
     const pixfmt = playing.info.pixfmt;
-    if (prefs.codec === "auto" && codecSwitch.observe(s, pixfmt, now)) void playing.stop(`${SWITCH_WHY} H.264`);
-    if (prefs.fps === null && fpsFallback.observe(s, pixfmt, now)) void playing.stop(`${SWITCH_WHY} 30 fps`);
+    const automatic = observeAutomatic(codecSwitch, fpsFallback, prefs, s, pixfmt, now);
+    if (automatic) void playing.stop(`${SWITCH_WHY} ${automatic}`);
   };
   const showCast = (c: CastInfo) => { viewers = c.viewers === 1 ? "1 viewer" : `${c.viewers} viewers`; redraw(); };
 
