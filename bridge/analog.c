@@ -28,7 +28,7 @@
 #include "fanout.h"
 #include "encoder.h"
 #include "jpeg.h"
-#include "hwjpeg.h"
+#include "hwenc.h"
 #include "rate.h"
 
 typedef struct {
@@ -59,15 +59,33 @@ static struct {
     uint8_t *small;         /* a half-size NV12 frame */
     rate_t rate;
     const cast_encoder_t *encoder;
+    atomic_int want_key;        /* a viewer waits for a key frame (H.264) */
+    uint64_t key_forced_us;
 } A;
 
 static long jpeg_frame(const uint8_t *y, const uint8_t *uv, int stride, int w, int h, const rate_t *r,
-                       uint8_t *out, size_t cap, int *key) {
+                       int want_key, uint8_t *out, size_t cap, int *key) {
+    (void)want_key;
     *key = 1;
     return jpeg_encode_nv12(y, stride, uv, stride, w, h, r->quality, out, cap);
 }
 
 const cast_encoder_t cast_jpeg_encoder = { SCREENCAST_PIXFMT_MJPEG, 1, jpeg_frame };
+
+/* A key frame for a viewer that joined or lost a frame, at most one per force_key_min_ms: a viewer
+ * waits that long at most beyond the encoder's own key frames, and several joining at once share one. */
+static int take_want_key(int independent) {
+    if (independent || !atomic_load_explicit(&A.want_key, memory_order_relaxed)) return 0;
+    const uint64_t now = now_us();
+    if (now < A.key_forced_us + (uint64_t)TG_H264_FORCE_KEY_MIN_MS * 1000u) return 0;
+    atomic_store_explicit(&A.want_key, 0, memory_order_relaxed);
+    A.key_forced_us = now;
+    return 1;
+}
+
+void analog_want_key(void) {
+    atomic_store_explicit(&A.want_key, 1, memory_order_relaxed);
+}
 
 static size_t align_up(size_t n, size_t a) { return (n + a - 1) & ~(a - 1); }
 
@@ -152,7 +170,8 @@ static void *analog_thread(void *unused) {
             stride = w;
         }
         int key = 0;
-        long n = A.encoder->encode(nv12, nv12 + (size_t)stride * h, stride, w, h, &A.rate, A.enc, A.enc_cap, &key);
+        long n = A.encoder->encode(nv12, nv12 + (size_t)stride * h, stride, w, h, &A.rate, take_want_key(independent),
+                                   A.enc, A.enc_cap, &key);
         if (atomic_load_explicit(&s->seq, memory_order_acquire) != seq) {
             atomic_fetch_add_explicit(&A.dropped, 1, memory_order_relaxed);
             continue;
@@ -198,7 +217,7 @@ static void close_objects(void) {
     A.enc = NULL;
     free(A.small);
     A.small = NULL;
-    hwjpeg_stop();
+    hwenc_stop();
 }
 
 /* Without a signal the Analog mod publishes a frame a second at most, or none: a black first frame gives the viewer
@@ -210,7 +229,8 @@ static int publish_black(void) {
     memset(nv12, 16, luma);
     memset(nv12 + luma, 128, luma / 2);
     int key = 0;
-    long len = A.encoder->encode(nv12, nv12 + luma, (int)A.stride, (int)A.width, (int)A.height, &A.rate, A.enc, A.enc_cap, &key);
+    long len = A.encoder->encode(nv12, nv12 + luma, (int)A.stride, (int)A.width, (int)A.height, &A.rate, 1, A.enc,
+                                 A.enc_cap, &key);
     free(nv12);
     if (len <= 0) return -1;
     cast_frame *f = cast_frame_new((size_t)len);
@@ -224,7 +244,7 @@ static int publish_black(void) {
     return 0;
 }
 
-int analog_open(int scale, int fps, char *why, size_t n) {
+int analog_open(int scale, int fps, int codec, char *why, size_t n) {
     (void)scale;
     (void)fps;
     memset(&A, 0, sizeof A);
@@ -320,7 +340,9 @@ int analog_open(int scale, int fps, char *why, size_t n) {
     }
     rate_init(&A.rate, now_us());
     A.encoder = analog_test_encoder ? analog_test_encoder((int)A.width, (int)A.height) : NULL;
-    if (!A.encoder) A.encoder = hwjpeg_start((int)A.width, (int)A.height);
+    if (!A.encoder && codec == CAST_CODEC_H264)
+        A.encoder = hwenc_start(HWENC_H264, (int)A.width, (int)A.height, TG_JPEG_FPS, A.rate.kbps);
+    if (!A.encoder) A.encoder = hwenc_start(HWENC_JPEG, (int)A.width, (int)A.height, TG_JPEG_FPS, A.rate.kbps);
     if (!A.encoder) A.encoder = &cast_jpeg_encoder;
     if (publish_black() < 0) {
         snprintf(why, n, "analog: out of memory");

@@ -139,7 +139,10 @@ void drone_close(void);
 /* analog.c: the clean analog picture of the Analog mod (contract "analog_api") as baseline JPEG
  * frames (pixfmt MJPEG, every frame a key frame, w x h from INFO). 0 once the ring is mapped (its
  * first frame sets the shape), or -1 with the reason in why */
-int  analog_open(int scale, int fps, char *why, size_t n);
+/* the codec a viewer asks for; the first viewer's decides while the source runs */
+enum { CAST_CODEC_ANY = 0, CAST_CODEC_JPEG = 1, CAST_CODEC_H264 = 2 };
+int  analog_open(int scale, int fps, int codec, char *why, size_t n);
+void analog_want_key(void);         /* a viewer needs a key frame soon (H.264); any thread */
 void analog_counters(lv_counters_t *c);
 uint32_t analog_pixfmt(void);       /* its encoder's, once open */
 void analog_close(void);

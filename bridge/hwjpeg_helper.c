@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 /*
  * hwjpeg_helper.c: screencast_jpeghw, the goggles' hardware JPEG encoder (VC8000EJ, through DJI's
- * lib_vc_encoder.so) for the bridge's analog source (bridge/hwjpeg.c). A process of its own so that
+ * lib_vc_encoder.so) for the bridge's analog source (bridge/hwenc.c). A process of its own so that
  * DJI's HAL and encoder library never load into the bridge, and a hang or crash in them costs only
  * this process: the bridge then encodes on the CPU.
  *   screencast_jpeghw SOCKET_FD SHARED_FD IN_BYTES OUT_BYTES
@@ -20,7 +20,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
-#include "hwjpeg.h"
+#include "hwenc.h"
 
 typedef struct { const char *name; void *attach, *detach, *rsv; } hal_dev_t;
 static struct {
@@ -149,15 +149,15 @@ int main(int argc, char **argv) {
         fprintf(stderr, "jpeghw: no encoder memory\n");
         return 1;
     }
-    hwjpeg_reply_t ready = { 0 };
+    hwenc_reply_t ready = { 0, 0 };
     if (send(sock, &ready, sizeof ready, MSG_NOSIGNAL) != sizeof ready) return 1;
     for (;;) {
-        hwjpeg_req_t q;
+        hwenc_req_t q;
         const ssize_t n = recv(sock, &q, sizeof q, 0);
         if (n == 0) break;
         if (n < 0 && errno == EINTR) continue;
         if (n != sizeof q) break;
-        hwjpeg_reply_t a = { -1 };
+        hwenc_reply_t a = { -1, HWENC_KEY };
         const size_t luma = (size_t)q.w * q.h;
         if (q.w && q.h && !(q.w & 63) && !(q.h & 1) && luma * 3 / 2 <= in_bytes && instance(q.w, q.h, q.qp) == 0) {
             memcpy(vin, map, luma * 3 / 2);

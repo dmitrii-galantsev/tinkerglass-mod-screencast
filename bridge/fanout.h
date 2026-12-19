@@ -43,7 +43,9 @@ cast_frame *cast_frame_new(size_t n);
 void cast_publish(cast_frame *f);                 /* source threads; takes the reference */
 /* kind "USB", "TCP", "HTTP". NULL with the reason: the cap, low memory, another source or shape running,
  * or the source failed to open (the first viewer opens it). scale/fps 0: the default, or the running shape. */
-cast_viewer *cast_join_source(const char *kind, const char *addr, cast_source_t src, int scale, int fps, char *why, size_t n);
+/* codec: CAST_CODEC_*; the analog source's first viewer chooses it (JPEG when H.264 is not there) */
+cast_viewer *cast_join_source(const char *kind, const char *addr, cast_source_t src, int codec, int scale, int fps,
+                              char *why, size_t n);
 /* The wire's request by format: H.264 is the liveview, NV12 the drone source, MJPEG the analog source. */
 cast_viewer *cast_join(const char *kind, const char *addr, uint32_t pixfmt, int scale, int fps, char *why, size_t n);
 uint32_t cast_pixfmt(const cast_viewer *v);      /* what this viewer gets */

@@ -194,7 +194,7 @@ static long mem_available_mb(void) {
 }
 
 /* *pixfmt: what the source delivers; the analog source's depends on its encoder */
-static int source_open(cast_source_t src, int scale, int fps, uint32_t *pixfmt, char *why, size_t n) {
+static int source_open(cast_source_t src, int scale, int fps, int codec, uint32_t *pixfmt, char *why, size_t n) {
     atomic_store(&g_source_tried, 1);
     if (src == CAST_LIVEVIEW) {
         *pixfmt = SCREENCAST_PIXFMT_H264;
@@ -204,7 +204,7 @@ static int source_open(cast_source_t src, int scale, int fps, uint32_t *pixfmt, 
         *pixfmt = SCREENCAST_PIXFMT_NV12;
         return drone_open(scale, fps, why, n);
     }
-    const int rc = analog_open(scale, fps, why, n);
+    const int rc = analog_open(scale, fps, codec, why, n);
     *pixfmt = analog_pixfmt();
     return rc;
 }
@@ -270,13 +270,15 @@ static void finish_join_locked(cast_viewer *v) {
     v->pixfmt = g_src_pixfmt;
     v->need_key = 1;
     if (v->pixfmt == SCREENCAST_PIXFMT_NV12 && g_count) v->cursor = ring_at(g_count - 1)->seq - 1;   /* the newest picture is whole */
+    if (g_src == CAST_ANALOG) analog_want_key();   /* an H.264 encoder's next key frame may be a half second away */
     else v->cursor = g_seq;
     v->pending = 0;
 }
 
 /* a viewer is placed before its source is open: the caps count it from the start, so two joins at
  * once cannot both pass the cap */
-cast_viewer *cast_join_source(const char *kind, const char *addr, cast_source_t src, int scale, int fps, char *why, size_t n) {
+cast_viewer *cast_join_source(const char *kind, const char *addr, cast_source_t src, int codec, int scale, int fps,
+                              char *why, size_t n) {
     int net = strcmp(kind, "TCP") == 0 || strcmp(kind, "HTTP") == 0;
     if (src == CAST_LIVEVIEW || src == CAST_ANALOG) {
         if (scale || fps) {
@@ -386,7 +388,7 @@ cast_viewer *cast_join_source(const char *kind, const char *addr, cast_source_t 
 
     char owhy[200] = "";
     uint32_t pixfmt = 0;
-    int rc = source_open(src, g_src_scale, g_src_fps, &pixfmt, owhy, sizeof owhy);
+    int rc = source_open(src, g_src_scale, g_src_fps, codec, &pixfmt, owhy, sizeof owhy);
 
     pthread_mutex_lock(&g_mu);
     g_src_pixfmt = pixfmt;
@@ -436,9 +438,9 @@ refuse:
 }
 
 cast_viewer *cast_join(const char *kind, const char *addr, uint32_t pixfmt, int scale, int fps, char *why, size_t n) {
-    if (!pixfmt || pixfmt == SCREENCAST_PIXFMT_H264) return cast_join_source(kind, addr, CAST_LIVEVIEW, scale, fps, why, n);
-    if (pixfmt == SCREENCAST_PIXFMT_NV12) return cast_join_source(kind, addr, CAST_DRONE, scale, fps, why, n);
-    if (pixfmt == SCREENCAST_PIXFMT_MJPEG) return cast_join_source(kind, addr, CAST_ANALOG, scale, fps, why, n);
+    if (!pixfmt || pixfmt == SCREENCAST_PIXFMT_H264) return cast_join_source(kind, addr, CAST_LIVEVIEW, 0, scale, fps, why, n);
+    if (pixfmt == SCREENCAST_PIXFMT_NV12) return cast_join_source(kind, addr, CAST_DRONE, 0, scale, fps, why, n);
+    if (pixfmt == SCREENCAST_PIXFMT_MJPEG) return cast_join_source(kind, addr, CAST_ANALOG, CAST_CODEC_JPEG, scale, fps, why, n);
     snprintf(why, n, "unsupported request: format %u, scale %d, %d fps", pixfmt, scale, fps);
     return NULL;
 }
@@ -523,6 +525,7 @@ int cast_next(cast_viewer *v, cast_frame **out, int ms) {
 void cast_restart(cast_viewer *v) {
     pthread_mutex_lock(&g_mu);
     v->need_key = 1;
+    if (v->src == CAST_ANALOG) analog_want_key();
     pthread_mutex_unlock(&g_mu);
 }
 

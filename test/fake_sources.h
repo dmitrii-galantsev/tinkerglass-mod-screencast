@@ -120,8 +120,11 @@ void drone_counters(lv_counters_t *c) { memset(c, 0, sizeof *c); c->callbacks = 
 
 #ifndef TG_SIM_ANALOG     /* the simulation (test/sim) links the real analog.c */
 static atomic_int g_analog_opens, g_analog_closes;
-int analog_open(int scale, int fps, char *why, size_t n) {
+static atomic_int g_analog_want_keys, g_analog_codec;
+void analog_want_key(void) { atomic_fetch_add(&g_analog_want_keys, 1); }
+int analog_open(int scale, int fps, int codec, char *why, size_t n) {
     (void)scale; (void)fps;
+    atomic_store(&g_analog_codec, codec);
     int rc = fake_open(FAKE_MJPEG, why, n);
     if (rc == 0) atomic_fetch_add(&g_analog_opens, 1);
     return rc;

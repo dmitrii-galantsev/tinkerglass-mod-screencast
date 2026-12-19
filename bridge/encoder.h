@@ -14,9 +14,10 @@ typedef struct {
      * up to the next key frame. */
     int independent;
     /* One w x h NV12 frame (Y at y, interleaved UV at uv, both at stride) at the rate's quality or
-     * bitrate, into out (cap bytes). The size, or -1 when it does not fit; *key: it decodes alone. */
+     * bitrate, into out (cap bytes); want_key: a viewer waits for a key frame. The size, or -1 when it
+     * does not fit; *key: it decodes alone. */
     long (*encode)(const uint8_t *y, const uint8_t *uv, int stride, int w, int h, const rate_t *r,
-                   uint8_t *out, size_t cap, int *key);
+                   int want_key, uint8_t *out, size_t cap, int *key);
 } cast_encoder_t;
 
 extern const cast_encoder_t cast_jpeg_encoder;
