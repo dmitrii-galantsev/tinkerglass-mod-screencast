@@ -268,7 +268,14 @@ at 640x480 (4:3) or 640x360 (16:9), as baseline JPEG frames (`bridge/jpeg.c`; IN
   `h264.switch_fps` frames per second for `h264.switch_ms` and fewer reached it (a slow picture such as
   snow does not count). A viewer that asks for H.264 ends a JPEG analog source with `h264.switch_why`;
   its viewers come back at once and get H.264. A source that was asked for H.264 and runs JPEG is never
-  restarted, so it cannot flap. The page's corner shows the codec.
+  restarted, so it cannot flap. The page's corner shows the codec and rate.
+- **Picks and 60 fps**: a gear by the readout sets Codec (Auto, JPEG, H.264) and Frame rate (30, 60),
+  kept per page. A picked codec is sent with `pick=1` and moves the source to it, unless another viewer
+  picked the running codec first. The analog source runs at the highest rate a viewer asked (`fps=30|60`,
+  60 from the page); at 60 Analog publishes every field, each at its own height. JPEG viewers that asked
+  30 get every second frame. An unpicked 60 falls back to 30 for the page's session when its JPEG link
+  delivers fewer than `jpeg.fps_fallback` frames for `h264.switch_ms`; H.264 keeps its bitrate at 60
+  (half a second between key frames, `h264.key_ms`).
 
 ## Phones in the browser
 
