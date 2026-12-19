@@ -22,6 +22,7 @@ const MOD = resolve(HERE, "..");
 const ROOT = resolve(HERE, "../../..");
 const TMP = mkdtempSync(join(tmpdir(), "screencast-http-"));
 const BIN = join(TMP, "http_driver");
+const SLOW = join(TMP, "slow_reader");
 const ASSET = join(MOD, "assets/viewer.html");
 const CLIP = join(HERE, "fixtures/clip.h264");
 const loop = "127.0.0.1";
@@ -41,7 +42,9 @@ before(() => {
   const b = resolve(HERE, "../bridge");
   execFileSync("cc", [...san, "-O1", "-Wall", "-Wextra", "-Werror", "-std=gnu11", "-pthread", "-I", b,
     "-I", resolve(HERE, "../gen"), "-I", join(ROOT, "device/lib/usbvideo"), "-I", join(ROOT, "device/sdk"), "-o", BIN,
-    resolve(HERE, "http_driver.c"), join(b, "fanout.c"), join(b, "net.c"), join(b, "net_ask.c"), join(b, "http.c")], { stdio: "inherit" });
+    resolve(HERE, "http_driver.c"), join(b, "fanout.c"), join(b, "net.c"), join(b, "net_ask.c"), join(b, "http.c"), join(b, "rate.c")],
+    { stdio: "inherit" });
+  execFileSync("cc", ["-O1", "-Wall", "-Wextra", "-Werror", "-std=gnu11", "-o", SLOW, resolve(HERE, "slow_reader.c")], { stdio: "inherit" });
 });
 after(() => rmSync(TMP, { recursive: true, force: true }));
 
@@ -453,6 +456,19 @@ test("GET /cast/stream is the wire: INFO with the nonce, a key frame first, STAT
     assert.equal(end.type === "done" ? end.reason : "", "the bridge was stopped");
     await g.exited;
   });
+});
+
+test("an analog viewer on a slow link gets the newest frames, dropped not queued: their age stays bounded", async () => {
+  // 12 KB at 30 frames a second is 2.9 Mbit/s; the viewer takes 1 Mbit/s through an 8 KB receive buffer
+  await withBridge(async (g) => {
+    const out = execFileSync(SLOW, [String(g.http), "9", "1000", "6"], { encoding: "utf8" });
+    const m = /frames=(\d+) dropped=(\d+) age_ms=(\d+)/.exec(out);
+    assert.ok(m, out);
+    const [frames, dropped, age] = [Number(m[1]), Number(m[2]), Number(m[3])];
+    assert.ok(frames >= 20 && frames <= 6 * 15, `about a third of 180 frames arrive: ${out}`);
+    assert.ok(dropped > 0, `the bridge drops for this viewer: ${out}`);
+    assert.ok(age < 700, `a frame in the last second is under 0.7 s old, not seconds: ${out}`);
+  }, { env: { TG_TEST_FRAME_BYTES: "12000", TG_TEST_PERIOD_US: "33333" } });
 });
 
 test("a bridge whose only viewers were browsers still leaves without running exit handlers (DJI's library is loaded)", async () => {

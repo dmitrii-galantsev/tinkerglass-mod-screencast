@@ -48,6 +48,8 @@ void cast_restart(cast_viewer *v);
 /* Drop what this viewer has not taken but the newest frame, which cast_next returns next: only for
  * sources whose every frame is a key frame (MJPEG). */
 void cast_skip_to_latest(cast_viewer *v);
+/* A frame cast_next gave this viewer that its sender threw away (its socket was full). */
+void cast_dropped_one(cast_viewer *v);
 void cast_counters(cast_viewer *v, lv_counters_t *c);
 void cast_info(const cast_viewer *v, int *w, int *h, int *fps);
 int  cast_scale(const cast_viewer *v);            /* the drone source's scale it was served at; 1 for H.264 */

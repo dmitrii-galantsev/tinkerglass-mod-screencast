@@ -28,6 +28,7 @@
 #include "bridge.h"
 #include "fanout.h"
 #include "http.h"
+#include "rate.h"
 #include "tg_status.h"
 
 #define HEAD_MAX TG_CAST_NET_HTTP_HEAD_BYTES
@@ -329,6 +330,21 @@ static void finish_stream(io_t *io, const char *end) {
     io_done(io, end);
 }
 
+/* Queueing in the link shows as round trips above the best one seen; the analog source then lowers its
+ * bitrate (rate.c). Checked every link_check_ms. */
+typedef struct { uint64_t next_us; uint32_t min_rtt_us; } link_watch_t;
+
+static void link_watch(link_watch_t *w, int fd) {
+    const uint64_t now = now_us();
+    if (now < w->next_us) return;
+    w->next_us = now + TG_JPEG_LINK_CHECK_MS * 1000u;
+    struct tcp_info ti;
+    socklen_t n = sizeof ti;
+    if (getsockopt(fd, IPPROTO_TCP, TCP_INFO, &ti, &n) < 0 || !ti.tcpi_rtt) return;
+    if (ti.tcpi_rtt < w->min_rtt_us) w->min_rtt_us = ti.tcpi_rtt;
+    if (ti.tcpi_rtt > w->min_rtt_us + TG_JPEG_RTT_SLACK_MS * 1000u) rate_link_congested();
+}
+
 /* GET /cast/stream: INFO, the same FRAM and STAT records as the wire, DONE when this viewer ends.
  * src=h264 (default): the liveview; src=analog: the clean analog picture as JPEG; src=auto: the
  * analog picture when it is there, else the liveview. An MJPEG connection drops frames while its
@@ -371,7 +387,9 @@ static void stream_session(io_t *io, const char *peer, uint32_t nonce, const cha
     uint32_t seq = 0;
     const char *end = "stopped";
     const int mjpeg = pixfmt == SCREENCAST_PIXFMT_MJPEG;
+    link_watch_t lw = { 0, UINT32_MAX };
     while (!stopping()) {
+        if (mjpeg) link_watch(&lw, io->fd);
         cast_counters(v, &cnt);
         int writable = 1;
         struct pollfd pf = { io->fd, POLLOUT, 0 };
@@ -384,6 +402,8 @@ static void stream_session(io_t *io, const char *peer, uint32_t nonce, const cha
         if (r == 0) continue;
         if (mjpeg && !writable && poll(&pf, 1, 0) <= 0) {
             cast_unref(f);
+            cast_dropped_one(v);
+            rate_link_congested();
             continue;
         }
         uint8_t head[12];

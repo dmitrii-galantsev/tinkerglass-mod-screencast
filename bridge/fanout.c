@@ -511,6 +511,12 @@ void cast_skip_to_latest(cast_viewer *v) {
     pthread_mutex_unlock(&g_mu);
 }
 
+void cast_dropped_one(cast_viewer *v) {
+    pthread_mutex_lock(&g_mu);
+    v->dropped++;
+    pthread_mutex_unlock(&g_mu);
+}
+
 void cast_counters(cast_viewer *v, lv_counters_t *c) {
     lv_counters_t src;
     memset(&src, 0, sizeof src);

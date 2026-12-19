@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 /*
- * rate.c: keeps the analog source's JPEG stream near target_kbps (contract "jpeg").
+ * rate.c: keeps the analog source's JPEG stream within the bitrate its viewers' links take (contract
+ * "jpeg"): from start_kbps, cut on queueing and raised while the links stay calm, min_kbps..max_kbps.
  *
  * Quality follows each frame's size toward the per-frame budget, down to a floor below which a
  * picture turns to blocks. A picture that stays over budget at that floor (a weak signal, mostly
@@ -11,40 +12,67 @@
 #include "rate.h"
 #include "../gen/tg_screencast_contract.h"
 
-#define BYTES_PER_S ((int64_t)TG_JPEG_TARGET_KBPS * 1000 / 8)
-#define BUDGET (BYTES_PER_S / TG_JPEG_FPS)
-#define BURST (BYTES_PER_S * TG_JPEG_BURST_MS / 1000)
+#include <stdatomic.h>
+
+#define BYTES_PER_S(r) ((int64_t)(r)->kbps * 1000 / 8)
+#define BUDGET(r) (BYTES_PER_S(r) / TG_JPEG_FPS)
+#define BURST(r) (BYTES_PER_S(r) * TG_JPEG_BURST_MS / 1000)
+
+static atomic_int g_congested;
+
+void rate_link_congested(void) { atomic_fetch_add_explicit(&g_congested, 1, memory_order_relaxed); }
+
+/* Every link_check_ms: down by a fifth on any report of queueing, else up by step_kbps once
+ * calm_ms have passed since the last cut (additive increase, multiplicative decrease). */
+static void judge_link(rate_t *r, uint64_t now_us) {
+    if (now_us < r->judged_us + TG_JPEG_LINK_CHECK_MS * 1000u) return;
+    r->judged_us = now_us;
+    if (atomic_exchange_explicit(&g_congested, 0, memory_order_relaxed) > 0) {
+        r->kbps = r->kbps * 4 / 5;
+        if (r->kbps < TG_JPEG_MIN_KBPS) r->kbps = TG_JPEG_MIN_KBPS;
+        r->cut_us = now_us;
+        return;
+    }
+    if (now_us < r->cut_us + TG_JPEG_CALM_MS * 1000u) return;
+    r->kbps += TG_JPEG_STEP_KBPS;
+    if (r->kbps > TG_JPEG_MAX_KBPS) r->kbps = TG_JPEG_MAX_KBPS;
+}
 
 void rate_init(rate_t *r, uint64_t now_us) {
     r->quality = TG_JPEG_QUALITY_START;
     r->half = 0;
     r->over = 0;
     r->calm = 0;
-    r->credit = BUDGET;
+    r->kbps = TG_JPEG_START_KBPS;
+    r->credit = BUDGET(r);
     r->last_us = now_us;
+    r->judged_us = now_us;
+    r->cut_us = now_us;
+    atomic_store_explicit(&g_congested, 0, memory_order_relaxed);
 }
 
 int rate_admit(rate_t *r, uint64_t now_us) {
     const uint64_t dt = now_us > r->last_us ? now_us - r->last_us : 0;
     r->last_us = now_us;
-    r->credit += (int64_t)dt * BYTES_PER_S / 1000000;
-    if (r->credit > BURST) r->credit = BURST;
+    judge_link(r, now_us);
+    r->credit += (int64_t)dt * BYTES_PER_S(r) / 1000000;
+    if (r->credit > BURST(r)) r->credit = BURST(r);
     return r->credit >= 0;
 }
 
 static void steer_quality(rate_t *r, long bytes) {
-    if (bytes > BUDGET * 115 / 100) {
-        int step = (int)((bytes - BUDGET) * 6 / BUDGET);
+    if (bytes > BUDGET(r) * 115 / 100) {
+        int step = (int)((bytes - BUDGET(r)) * 6 / BUDGET(r));
         if (step < 1) step = 1;
         if (step > 8) step = 8;
         r->quality -= step;
         return;
     }
-    if (bytes < BUDGET / 2) {
+    if (bytes < BUDGET(r) / 2) {
         r->quality += 3;
         return;
     }
-    if (bytes < BUDGET * 3 / 4) r->quality += 1;
+    if (bytes < BUDGET(r) * 3 / 4) r->quality += 1;
 }
 
 void rate_spent(rate_t *r, long bytes) {
@@ -55,7 +83,7 @@ void rate_spent(rate_t *r, long bytes) {
     int stuck = 0;
     if (r->quality <= floor) {
         r->quality = floor;
-        stuck = bytes > BUDGET * 115 / 100;
+        stuck = bytes > BUDGET(r) * 115 / 100;
     }
     r->over = stuck ? r->over + 1 : 0;
     if (!r->half) {
@@ -67,7 +95,7 @@ void rate_spent(rate_t *r, long bytes) {
         return;
     }
     /* a half-size frame is about a quarter of the full one at the same quality */
-    if (r->quality >= TG_JPEG_QUALITY_START && bytes * 4 < BUDGET * 3 / 4) r->calm++;
+    if (r->quality >= TG_JPEG_QUALITY_START && bytes * 4 < BUDGET(r) * 3 / 4) r->calm++;
     else r->calm = 0;
     if (r->calm < TG_JPEG_FULL_AFTER) return;
     r->half = 0;

@@ -11,7 +11,13 @@ typedef struct {
     int calm;               /* frames in a row that would fit at full size */
     int64_t credit;         /* bytes the link may still take now; below 0 the next frame is skipped */
     uint64_t last_us;
+    int kbps;               /* the bitrate now, between min_kbps and max_kbps */
+    uint64_t judged_us, cut_us;
 } rate_t;
+
+/* A viewer's link is queueing (a frame dropped because the socket was full, or the round trip grew):
+ * any thread; the source lowers its bitrate at its next frame. */
+void rate_link_congested(void);
 
 void rate_init(rate_t *r, uint64_t now_us);
 /* 1 when a frame may be encoded now; 0: skip it, the stream is over its bitrate. */
