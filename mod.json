@@ -82,7 +82,10 @@
   },
   "assets": [
     "assets/icon.rgba",
-    "assets/viewer.html"
+    "assets/viewer.html",
+    "LICENSE",
+    "NOTICE",
+    "THIRD-PARTY-NOTICES"
   ],
   "menu": [
     {
