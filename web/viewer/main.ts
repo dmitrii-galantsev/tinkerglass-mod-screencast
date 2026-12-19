@@ -230,7 +230,8 @@ export function main(): void {
   };
 
   void keepPlaying({
-    open: () => openHttpCast({ source: "auto" }),
+    // H.264 where WebCodecs decodes it at once; on the plain-HTTP page MediaSource would add 0.3 s or more
+    open: () => openHttpCast({ source: "auto", codec: webCodecs ? "h264" : "jpeg" }),
     play,
     state: () => castState(),
     sleep: (ms) => new Promise((ok) => setTimeout(ok, ms)),
