@@ -29,5 +29,26 @@
     "hold_poll_ms": 1000,
     "stop_wait_ms": 6000,
     "up_ms": 90000
+  },
+  "jpeg": {
+    "$comment": "The analog source's JPEG encoder and HTTP sending (bridge/analog.c, bridge/jpeg.c, bridge/http.c): target_kbps steers the adaptive quality (quality_min..quality_max, starting at quality_start) at fps; a frame over max_bytes lowers the quality; an HTTP MJPEG connection gets sendbuf_bytes SO_SNDBUF and a write that stalls write_stall_ms ends the session. Every frame is independent (baseline JPEG 4:2:0).",
+    "target_kbps": 2500,
+    "max_bytes": 32768,
+    "quality_min": 8,
+    "quality_max": 80,
+    "quality_start": 55,
+    "fps": 30,
+    "sendbuf_bytes": 65536,
+    "write_stall_ms": 400
+  },
+  "analog_api": {
+    "$comment": "Interface copied from the Analog mod's contract.json \"cast\" (view/cast.c; Analog 0.6.0+tg.8); pinned by mod.json requires.analog if present. run_dir and socket are under the run root (contract/device.json paths.run): Screen Cast connects, receives the frame ring as one memfd (SCM_RIGHTS), and reads clean NV12 frames (no UI, HUD or menu) published at most fps a second.",
+    "run_dir": "analog",
+    "socket": "cast.sock",
+    "magic": 1413956401,
+    "version": 1,
+    "slots": 3,
+    "fps": 30,
+    "max_dim": 480
   }
 }

@@ -194,11 +194,13 @@ static long mem_available_mb(void) {
 static int source_open(uint32_t pixfmt, int scale, int fps, char *why, size_t n) {
     atomic_store(&g_source_tried, 1);
     if (pixfmt == SCREENCAST_PIXFMT_H264) return liveview_open(why, n);
+    if (pixfmt == SCREENCAST_PIXFMT_MJPEG) return analog_open(scale, fps, why, n);
     return drone_open(scale, fps, why, n);
 }
 
 static void source_close(uint32_t pixfmt) {
     if (pixfmt == SCREENCAST_PIXFMT_NV12) drone_close();
+    else if (pixfmt == SCREENCAST_PIXFMT_MJPEG) analog_close();
     else liveview_close();
 }
 
@@ -259,9 +261,11 @@ static void finish_join_locked(cast_viewer *v) {
 cast_viewer *cast_join(const char *kind, const char *addr, uint32_t pixfmt, int scale, int fps, char *why, size_t n) {
     if (!pixfmt) pixfmt = SCREENCAST_PIXFMT_H264;
     int net = strcmp(kind, "TCP") == 0 || strcmp(kind, "HTTP") == 0;
-    if (pixfmt == SCREENCAST_PIXFMT_H264) {
+    if (pixfmt == SCREENCAST_PIXFMT_H264 || pixfmt == SCREENCAST_PIXFMT_MJPEG) {
         if (scale || fps) {
-            snprintf(why, n, "the liveview stream has the size and rate the goggles encode it at: scale and fps must be 0");
+            snprintf(why, n, pixfmt == SCREENCAST_PIXFMT_MJPEG
+                ? "the analog stream has the size and rate the goggles publish: scale and fps must be 0"
+                : "the liveview stream has the size and rate the goggles encode it at: scale and fps must be 0");
             return NULL;
         }
     } else if (pixfmt != SCREENCAST_PIXFMT_NV12) {
@@ -310,7 +314,8 @@ cast_viewer *cast_join(const char *kind, const char *addr, uint32_t pixfmt, int 
     if (g_state == SRC_OPEN) {
         if (pixfmt != g_src_pixfmt) {
             snprintf(msg, sizeof msg, "the cast runs the %s for %d viewers: ask for that, or stop them",
-                     g_src_pixfmt == SCREENCAST_PIXFMT_NV12 ? "drone source" : "liveview",
+                     g_src_pixfmt == SCREENCAST_PIXFMT_NV12 ? "drone source" :
+                     g_src_pixfmt == SCREENCAST_PIXFMT_MJPEG ? "analog source" : "liveview",
                      g_src_pixfmt == SCREENCAST_PIXFMT_NV12 ? n_nv12 : n_h264);
             goto refuse;
         }
@@ -358,19 +363,20 @@ cast_viewer *cast_join(const char *kind, const char *addr, uint32_t pixfmt, int 
     ring_flush_locked();
     g_src_pixfmt = pixfmt;
     g_src_scale = pixfmt == SCREENCAST_PIXFMT_NV12 ? scale : 1;
-    g_src_fps = pixfmt == SCREENCAST_PIXFMT_NV12 ? fps : TG_LIVEVIEW_FPS_HINT;
-    g_src_w = pixfmt == SCREENCAST_PIXFMT_NV12 ? 0 : TG_SCREEN_W;
-    g_src_h = pixfmt == SCREENCAST_PIXFMT_NV12 ? 0 : TG_SCREEN_H;
+    g_src_fps = pixfmt == SCREENCAST_PIXFMT_NV12 ? fps : pixfmt == SCREENCAST_PIXFMT_MJPEG ? TG_JPEG_FPS : TG_LIVEVIEW_FPS_HINT;
+    g_src_w = pixfmt == SCREENCAST_PIXFMT_NV12 || pixfmt == SCREENCAST_PIXFMT_MJPEG ? 0 : TG_SCREEN_W;
+    g_src_h = pixfmt == SCREENCAST_PIXFMT_NV12 || pixfmt == SCREENCAST_PIXFMT_MJPEG ? 0 : TG_SCREEN_H;
     pthread_mutex_unlock(&g_mu);
 
     char owhy[200] = "";
     int rc = source_open(pixfmt, g_src_scale, g_src_fps, owhy, sizeof owhy);
 
     pthread_mutex_lock(&g_mu);
-    if (rc == 0 && pixfmt == SCREENCAST_PIXFMT_NV12) {
+    if (rc == 0 && (pixfmt == SCREENCAST_PIXFMT_NV12 || pixfmt == SCREENCAST_PIXFMT_MJPEG)) {
         uint64_t end = now_ms() + SHAPE_WAIT_MS;
         while (!g_src_w && !g_src_dead && !g_shutdown && now_ms() < end) wait_slice_locked(20);
-        if (!g_src_w) snprintf(owhy, sizeof owhy, "drone: the first frame went away");
+        if (!g_src_w) snprintf(owhy, sizeof owhy, pixfmt == SCREENCAST_PIXFMT_MJPEG
+            ? "analog: no frame from the Analog mod" : "drone: the first frame went away");
     }
     if (rc == 0 && (g_src_dead || g_shutdown || !g_src_w)) {
         if (g_src_dead) snprintf(owhy, sizeof owhy, "%s", g_src_why);
@@ -492,10 +498,24 @@ void cast_restart(cast_viewer *v) {
     pthread_mutex_unlock(&g_mu);
 }
 
+void cast_skip_to_latest(cast_viewer *v) {
+    pthread_mutex_lock(&g_mu);
+    if (g_count) {
+        cast_frame *newest = ring_at(g_count - 1);
+        if (newest->seq > v->cursor) {
+            v->dropped += (unsigned long)(newest->seq - v->cursor);
+            v->cursor = newest->seq;
+            v->need_key = 0;
+        }
+    }
+    pthread_mutex_unlock(&g_mu);
+}
+
 void cast_counters(cast_viewer *v, lv_counters_t *c) {
     lv_counters_t src;
     memset(&src, 0, sizeof src);
     if (v->pixfmt == SCREENCAST_PIXFMT_NV12) drone_counters(&src);
+    else if (v->pixfmt == SCREENCAST_PIXFMT_MJPEG) analog_counters(&src);
     else liveview_counters(&src);
     pthread_mutex_lock(&g_mu);
     c->callbacks = src.callbacks;

@@ -254,11 +254,12 @@ int stopping(void) { return g_exit; }
 
 int io_write(io_t *io, const void *data, size_t n) {
     const uint8_t *p = data;
-    uint64_t deadline = now_us() + SEND_STALL_MS * 1000ull;
+    const uint32_t stall_ms = io->stall_ms ? io->stall_ms : SEND_STALL_MS;
+    uint64_t deadline = now_us() + (uint64_t)stall_ms * 1000ull;
     while (n) {
         if (io->fd < 0 || io->broken) return -1;
         ssize_t w = send(io->fd, p, n, MSG_NOSIGNAL | MSG_DONTWAIT);
-        if (w > 0) { p += w; n -= (size_t)w; deadline = now_us() + SEND_STALL_MS * 1000ull; continue; }
+        if (w > 0) { p += w; n -= (size_t)w; deadline = now_us() + (uint64_t)stall_ms * 1000ull; continue; }
         if (w < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) return -1;
         uint64_t t = now_us(), end = io->close_by && io->close_by < deadline ? io->close_by : deadline;
         if (t >= end || (g_exit && !io->close_by)) return -1;

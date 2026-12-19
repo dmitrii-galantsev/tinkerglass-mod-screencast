@@ -23,7 +23,9 @@
  *           never appears; the stream resumes at an IDR frame after a drop; with pixfmt NV12 one
  *           frame of the drone's camera, w x h from INFO: w*h bytes of Y, then w*h/2 bytes of
  *           interleaved U and V, no padding; INFO comes after the first frame is in, so w x h
- *           are the real size; the newest frame wins when the PC is behind)
+ *           are the real size; the newest frame wins when the PC is behind; with pixfmt MJPEG
+ *           one complete baseline JPEG file of the clean analog picture, every frame independent
+ *           (no key frame dependency), scale and fps must be 0)
  *     PONG  u64 pc_us, u64 device_us
  *     STAT  u64 device_us (when the source's counters were read), u32 interval_ms, then over that interval: u32 in (frames the source
  *           made: MDC callbacks), u32 sent (FRAM records), u32 dropped
@@ -53,6 +55,7 @@
 #define SCREENCAST_VERSION      5u
 #define SCREENCAST_PIXFMT_H264  1u
 #define SCREENCAST_PIXFMT_NV12  2u
+#define SCREENCAST_PIXFMT_MJPEG 3u
 #define SCREENCAST_HELO_BODY    20u
 #define SCREENCAST_INFO_BODY    24u
 #define SCREENCAST_STAT_BODY    52u
@@ -73,7 +76,7 @@ const char *tmp_path(const char *name);
 
 /* One socket writer: fd, whether a record went out in part (nothing may follow), and the time a
  * DONE after a stop may still go out until. */
-typedef struct { int fd; int broken; uint64_t close_by; } io_t;
+typedef struct { int fd; int broken; uint64_t close_by; uint32_t stall_ms; } io_t;
 /* 0, or -1 (stalled, closed or stopping): the record-level writer below must mark io->broken. */
 int io_write(io_t *io, const void *data, size_t n);
 void wire_put32(uint8_t *p, uint32_t v);        /* big-endian */
@@ -132,5 +135,12 @@ void liveview_close(void);
 int  drone_open(int scale, int fps, char *why, size_t n);
 void drone_counters(lv_counters_t *c);
 void drone_close(void);
+
+/* analog.c: the clean analog picture of the Analog mod (contract "analog_api") as baseline JPEG
+ * frames (pixfmt MJPEG, every frame a key frame, w x h from INFO). 0 once the ring is mapped (its
+ * first frame sets the shape), or -1 with the reason in why */
+int  analog_open(int scale, int fps, char *why, size_t n);
+void analog_counters(lv_counters_t *c);
+void analog_close(void);
 
 #endif

@@ -20,6 +20,8 @@
 #include <string.h>
 #include <strings.h>
 #include <sys/socket.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -238,6 +240,26 @@ static int query_u(const char *target, const char *key, uint64_t max, uint64_t *
     return 0;
 }
 
+/* The first key=<value> of the query: 1 with out set, 0 when absent, -1 when empty, too long or not printable. */
+static int query_str(const char *target, const char *key, char *out, size_t cap) {
+    const char *q = strchr(target, '?');
+    size_t kl = strlen(key);
+    for (q = q ? q + 1 : ""; *q;) {
+        const char *amp = strchrnul(q, '&');
+        if ((size_t)(amp - q) > kl && !memcmp(q, key, kl) && q[kl] == '=') {
+            const char *v = q + kl + 1;
+            size_t vn = (size_t)(amp - v);
+            if (!vn || vn >= cap || !printable(v, vn)) return -1;
+            memcpy(out, v, vn);
+            out[vn] = 0;
+            return 1;
+        }
+        if (!*amp) break;
+        q = amp + 1;
+    }
+    return 0;
+}
+
 /* ---- the endpoints --------------------------------------------------------------------------- */
 
 static void api_cast(io_t *io, const char *origin) {
@@ -247,7 +269,9 @@ static void api_cast(io_t *io, const char *origin) {
     int n = cast_peers(p, (int)(sizeof p / sizeof p[0]));
     int usb = 0;
     for (int i = 0; i < n; i++) usb |= !strcmp(p[i].kind, "USB");
-    const char *source = !s.live ? "null" : s.pixfmt == SCREENCAST_PIXFMT_NV12 ? "\"nv12\"" : "\"h264\"";
+    const char *source = !s.live ? "null"
+        : s.pixfmt == SCREENCAST_PIXFMT_NV12 ? "\"nv12\""
+        : s.pixfmt == SCREENCAST_PIXFMT_MJPEG ? "\"mjpeg\"" : "\"h264\"";
     char body[512];
     int k = snprintf(body, sizeof body,
                      "{\"app\":\"screencast\",\"version\":\"%s\",\"wire\":%u,\"state\":\"%s\",\"source\":%s,"
@@ -305,14 +329,34 @@ static void finish_stream(io_t *io, const char *end) {
     io_done(io, end);
 }
 
-/* GET /cast/stream: INFO, the same FRAM and STAT records as the wire, DONE when this viewer ends. */
-static void stream_session(io_t *io, const char *peer, uint32_t nonce, const char *origin) {
+/* GET /cast/stream: INFO, the same FRAM and STAT records as the wire, DONE when this viewer ends.
+ * src=h264 (default): the liveview; src=analog: the clean analog picture as JPEG; src=auto: the
+ * analog picture when it is there, else the liveview. An MJPEG connection drops frames while its
+ * socket is not writable so it never queues stale pictures. */
+static void stream_session(io_t *io, const char *peer, uint32_t nonce, const char *origin, int src_mode) {
     if (answer_head(io, 200, "application/octet-stream", -1, origin) < 0) return;
     char why[200] = "";
-    cast_viewer *v = cast_join("HTTP", peer, SCREENCAST_PIXFMT_H264, 0, 0, why, sizeof why);
+    cast_viewer *v = NULL;
+    uint32_t pixfmt = SCREENCAST_PIXFMT_H264;
+    if (src_mode != 0) {
+        v = cast_join("HTTP", peer, SCREENCAST_PIXFMT_MJPEG, 0, 0, why, sizeof why);
+        if (v) pixfmt = SCREENCAST_PIXFMT_MJPEG;
+    }
+    if (!v && (src_mode == 0 || src_mode == 1)) {
+        why[0] = 0;
+        v = cast_join("HTTP", peer, SCREENCAST_PIXFMT_H264, 0, 0, why, sizeof why);
+        pixfmt = SCREENCAST_PIXFMT_H264;
+    }
     int w = 0, h = 0, fps = TG_LIVEVIEW_FPS_HINT;
+    if (pixfmt == SCREENCAST_PIXFMT_MJPEG) fps = TG_JPEG_FPS;
     if (v) cast_info(v, &w, &h, &fps);
-    if (io_info(io, nonce, w, h, fps, SCREENCAST_PIXFMT_H264) < 0) {
+    if (pixfmt == SCREENCAST_PIXFMT_MJPEG) {
+        int one = 1, sb = TG_JPEG_SENDBUF_BYTES;
+        (void)setsockopt(io->fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+        (void)setsockopt(io->fd, SOL_SOCKET, SO_SNDBUF, &sb, sizeof sb);
+        io->stall_ms = TG_JPEG_WRITE_STALL_MS;
+    }
+    if (io_info(io, nonce, w, h, fps, pixfmt) < 0) {
         if (v) cast_leave(v);
         return;
     }
@@ -326,13 +370,22 @@ static void stream_session(io_t *io, const char *peer, uint32_t nonce, const cha
     stat_reset(&acc, &cnt);
     uint32_t seq = 0;
     const char *end = "stopped";
+    const int mjpeg = pixfmt == SCREENCAST_PIXFMT_MJPEG;
     while (!stopping()) {
         cast_counters(v, &cnt);
-        if (io_stat(io, &acc, &cnt) < 0) { end = "the viewer stopped reading"; break; }
+        int writable = 1;
+        struct pollfd pf = { io->fd, POLLOUT, 0 };
+        if (mjpeg && poll(&pf, 1, 0) <= 0) writable = 0;
+        if ((!mjpeg || writable) && io_stat(io, &acc, &cnt) < 0) { end = "the viewer stopped reading"; break; }
         cast_frame *f = NULL;
         int r = cast_next(v, &f, 20);
         if (r < 0) { end = cast_why(v); break; }
         if (r == 0) continue;
+        if (mjpeg && !writable) {
+            cast_unref(f);
+            cast_skip_to_latest(v);
+            continue;
+        }
         uint8_t head[12];
         wire_put64(head, f->pts_us);
         wire_put32(head + 8, seq++);
@@ -401,8 +454,18 @@ static void serve_one(io_t *io, const char *peer, const char *ip) {
     else if (!strcmp(path, "/api/cast")) api_cast(io, cors);
     else if (!strcmp(path, "/api/ping")) api_ping(io, rq.target, cors);
     else if (!strcmp(path, "/cast/stream")) {
+        char src[12];
+        int sm = query_str(rq.target, "src", src, sizeof src);
+        int mode = 0;
+        if (sm > 0 && !strcmp(src, "auto")) mode = 1;
+        else if (sm > 0 && !strcmp(src, "analog")) mode = 2;
+        else if (sm > 0 && !strcmp(src, "h264")) mode = 0;
+        else if (sm != 0) {
+            answer_text(io, 400, cors, "src is auto, analog or h264\n");
+            return;
+        }
         if (query_u(rq.target, "nonce", 0xffffffffu, &nonce) < 0) answer_text(io, 400, cors, "nonce is a 32-bit number\n");
-        else stream_session(io, peer, (uint32_t)nonce, cors);
+        else stream_session(io, peer, (uint32_t)nonce, cors, mode);
     } else if (!strcmp(path, "/cast/live.h264")) live_session(io, peer, cors);
     else answer_text(io, 404, cors, "no such resource\n");
 }
@@ -414,7 +477,7 @@ static void http_conn(int fd, const char *peer) {
     socklen_t ml = sizeof me;
     char ip[INET_ADDRSTRLEN] = "";
     if (getsockname(fd, (struct sockaddr *)&me, &ml) == 0 && me.sin_family == AF_INET) inet_ntop(AF_INET, &me.sin_addr, ip, sizeof ip);
-    io_t io = { fd, 0, 0 };
+    io_t io = { fd, 0, 0, 0 };
     serve_one(&io, peer, ip);
     shutdown(fd, SHUT_WR);
     uint64_t end = now_us() + 200000u;

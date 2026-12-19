@@ -5,11 +5,12 @@
 import { castState, openHttpCast, pingDevice, type CastInfo, type HttpCast } from "../httpcast.ts";
 import { accessUnit } from "../h264.ts";
 import { canDecodeH264, H264Player } from "../player.ts";
-import type { Stat } from "../wire.ts";
+import { JpegPlayer } from "../jpeg.ts";
+import { PIXFMT, type Stat } from "../wire.ts";
 import { Fragments } from "./fragments.ts";
 import { avcC, codecOfAvcC, LEVEL_1080P, patchAvcCLevel, patchInitLevel } from "./fmp4.ts";
 import { ClockSync, latencyMs } from "./latency.ts";
-import { cardAdvice, MsePlayer, NO_MEDIA_SOURCE, sourceKind } from "./mse.ts";
+import { MsePlayer, NO_MEDIA_SOURCE, sourceKind } from "./mse.ts";
 import { keepPlaying, Watchdog, type ChipState } from "./session.ts";
 
 const FLUSH_MS = 100;
@@ -96,14 +97,10 @@ export function main(): void {
   const card = byId("card");
   const setChip = (state: ChipState, words: string) => { chip.dataset.state = state; text(chip, words); };
 
-  // #mse forces the MediaSource path where WebCodecs would be chosen (a browser check on localhost)
+  // #mse forces the MediaSource path where WebCodecs would be chosen (a browser check on localhost).
+  // The analog source's JPEG frames need neither: they are drawn with createImageBitmap on the canvas.
   const webCodecs = isSecureContext && canDecodeH264() && location.hash !== "#mse";
   document.documentElement.dataset.player = webCodecs ? "webcodecs" : "mse";
-  if (!webCodecs && sourceKind() === null) {
-    setChip("ended", "not supported");
-    showCard(card, NO_MEDIA_SOURCE, cardAdvice(navigator.userAgent, isSecureContext));
-    return;
-  }
   video.hidden = webCodecs;
   canvas.hidden = !webCodecs;
 
@@ -148,13 +145,28 @@ export function main(): void {
     };
     const live = () => { shownOnce = shownNow = true; setChip("live", "live"); };
     let flush: ReturnType<typeof setInterval> | null = null;
-    if (webCodecs) {
+    if (cast.info.pixfmt === PIXFMT.MJPEG) {
+      document.documentElement.dataset.player = "jpeg";
+      video.hidden = true;
+      canvas.hidden = false;
+      const p = new JpegPlayer(canvas, fail, {
+        shown: (pts) => { shownPts = () => pts; live(); },
+      });
+      cast.onFrame = (data, ptsUs) => { void p.push(data, ptsUs); };
+      output = p;
+    } else if (webCodecs) {
+      document.documentElement.dataset.player = "webcodecs";
+      video.hidden = false;
+      canvas.hidden = true;
       const p = new H264Player(canvas, fail, {
         shown: (pts) => { shownPts = () => pts; live(); },
       });
       cast.onFrame = (data, ptsUs) => { void p.push(data, ptsUs, accessUnit(data)); };
       output = p;
     } else {
+      if (sourceKind() === null) return fail(NO_MEDIA_SOURCE);
+      video.hidden = false;
+      canvas.hidden = true;
       const appendFailed = (why: string) => {
         // a browser may take level 5.2 as a type and fail on the data: the next session tries 4.2
         if (!shownNow && !lowerLevel) lowerLevel = true;
@@ -196,7 +208,7 @@ export function main(): void {
   };
 
   void keepPlaying({
-    open: () => openHttpCast(),
+    open: () => openHttpCast({ source: "auto" }),
     play,
     state: () => castState(),
     sleep: (ms) => new Promise((ok) => setTimeout(ok, ms)),

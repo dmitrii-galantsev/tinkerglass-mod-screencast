@@ -9,7 +9,7 @@ export interface CastInfo {
   version: string;
   wire: number;
   state: "idle" | "live";
-  source: "h264" | "nv12" | null;
+  source: "h264" | "nv12" | "mjpeg" | null;
   w: number;
   h: number;
   fps: number;
@@ -40,7 +40,10 @@ export interface HttpCastOptions {
   /** carried to the stream request; use the same object for castState and pingDevice */
   init?: CastRequestInit;
   nonce?: number;
+  /** /cast/stream's src: "auto" picks the clean analog picture (MJPEG) when there is one, else H264 */
+  source?: "auto" | "analog" | "h264";
   signal?: AbortSignal;
+  onInfo?: (info: Info) => void;
   onFrame?: (data: Uint8Array, ptsUs: number, seq: number) => void;
   onStat?: (stat: Stat) => void;
   onLog?: (line: string) => void;
@@ -119,7 +122,8 @@ export async function openHttpCast(o: HttpCastOptions = {}): Promise<HttpCast> {
   const drain = async () => {
     let response: Response;
     try {
-      response = await f(`${base}/cast/stream?nonce=${nonce}`, { ...o.init, signal, cache: "no-store" });
+      const src = o.source ? `&src=${o.source}` : "";
+      response = await f(`${base}/cast/stream?nonce=${nonce}${src}`, { ...o.init, signal, cache: "no-store" });
     } catch (e) {
       return fail(`the stream did not open: ${(e as Error).message}`);
     }
@@ -132,7 +136,7 @@ export async function openHttpCast(o: HttpCastOptions = {}): Promise<HttpCast> {
         if (!running) break;
         bytes += value.length;
         for (const m of reader.push(value)) {
-          if (m.type === "info") { info ??= m.info; gotInfo(m.info); }
+          if (m.type === "info") { if (!info) { info = m.info; self.info = info; o.onInfo?.(info); } gotInfo(m.info); }
           else if (m.type === "frame" && info) self.onFrame?.(m.data, m.ptsUs, m.seq);
           else if (m.type === "stat") self.onStat?.(m.stat);
           else if (m.type === "done") { if (info) return void stop(`the goggles ended the cast: ${m.reason}`);

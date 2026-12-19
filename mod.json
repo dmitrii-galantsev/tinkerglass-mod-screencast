@@ -44,7 +44,9 @@
           "bridge/mdc.c",
           "bridge/net.c",
           "bridge/net_ask.c",
-          "bridge/http.c"
+          "bridge/http.c",
+          "bridge/jpeg.c",
+          "bridge/analog.c"
         ],
         "use": [
           "usbvideo"

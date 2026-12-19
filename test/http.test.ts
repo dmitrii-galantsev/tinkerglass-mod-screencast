@@ -41,7 +41,7 @@ before(() => {
   const b = resolve(HERE, "../bridge");
   execFileSync("cc", [...san, "-O1", "-Wall", "-Wextra", "-Werror", "-std=gnu11", "-pthread", "-I", b,
     "-I", resolve(HERE, "../gen"), "-I", join(ROOT, "device/lib/usbvideo"), "-I", join(ROOT, "device/sdk"), "-o", BIN,
-    resolve(HERE, "http_driver.c"), join(b, "fanout.c"), join(b, "net.c"), join(b, "net_ask.c"), join(b, "http.c")], { stdio: "inherit" });
+    resolve(HERE, "http_driver.c"), join(b, "fanout.c"), join(b, "analog.c"), join(b, "jpeg.c"), join(b, "net.c"), join(b, "net_ask.c"), join(b, "http.c")], { stdio: "inherit" });
 });
 after(() => rmSync(TMP, { recursive: true, force: true }));
 

@@ -1,5 +1,6 @@
 // Decodes the liveview source's H.264 access units with WebCodecs and draws them on a canvas.
 import type { AccessUnit } from "./h264.ts";
+import { JpegPlayer } from "./jpeg.ts";
 
 /** Can this browser decode H.264 at all (WebCodecs)? */
 export const canDecodeH264 = () => typeof VideoDecoder !== "undefined" && typeof EncodedVideoChunk !== "undefined";
@@ -38,6 +39,10 @@ export class H264Player {
   }
 
   private async configure(codec: string) {
+    if (!canDecodeH264()) {
+      this.fail(H264_UNSUPPORTED);
+      return;
+    }
     const config: VideoDecoderConfig = { codec, optimizeForLatency: true };
     if (!(await VideoDecoder.isConfigSupported(config)).supported) {
       this.fail(`This browser cannot decode H.264 ${codec}. Use another browser, or tg screencast --source=liveview.`);
@@ -95,5 +100,32 @@ export class H264Player {
   close() {
     this.closed = true;
     this.closeDecoder();
+  }
+}
+
+/** One canvas player for either source: H.264 access units (WebCodecs) or, when au is null, the
+ * analog source's JPEG frames. Both draw on the same canvas. */
+export class CastPlayer {
+  private h264: H264Player | null = null;
+  private jpeg: JpegPlayer | null = null;
+
+  constructor(private canvas: HTMLCanvasElement, private fail: (why: string) => void, private events: PlayerEvents = {}) {}
+
+  get queue() { return this.h264?.queue ?? this.jpeg?.queue ?? 0; }
+
+  push(data: Uint8Array, ptsUs: number, au: AccessUnit | null): void | Promise<void> {
+    if (!au) {
+      this.jpeg ??= new JpegPlayer(this.canvas, this.fail, this.events);
+      return this.jpeg.push(data, ptsUs);
+    }
+    this.h264 ??= new H264Player(this.canvas, this.fail, this.events);
+    return this.h264.push(data, ptsUs, au);
+  }
+
+  close(): void {
+    this.h264?.close();
+    this.jpeg?.close();
+    this.h264 = null;
+    this.jpeg = null;
   }
 }

@@ -3,7 +3,7 @@
 import { panelLimits } from "#tg/panel";
 
 export const VERSION = 5;
-export const PIXFMT = { H264: 1, NV12: 2 } as const;
+export const PIXFMT = { H264: 1, NV12: 2, MJPEG: 3 } as const;
 export const MAX_RECORD = panelLimits.screencastRecordBytes;
 const HELO_BODY = 20;
 const INFO_BODY = 24;
@@ -12,7 +12,9 @@ const STAT_BODY = 52;
 /** "nv12" is the drone source: the camera picture without OSD as raw NV12 frames (Y plane, then
  *  interleaved UV; w*h*3/2 bytes); scale and fps apply.
  *  "h264" is the liveview source: the goggles' own encoded video + OSD stream, Annex-B access
- *  units; it has the size and rate the goggles encode at, so scale and fps stay unset. */
+ *  units; it has the size and rate the goggles encode at, so scale and fps stay unset.
+ *  MJPEG (HTTP only): one complete baseline JPEG of the clean analog picture per frame, every
+ *  frame independent, the size the goggles publish. */
 export type Format = "h264" | "nv12";
 /** What the PC asks for; anything left out is the bridge's default (the liveview; for the drone 720x540, 30 fps). */
 export interface Want { format?: Format; scale?: 1 | 2 | 4; fps?: number }

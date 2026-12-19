@@ -6,14 +6,14 @@ import { Health, type Snapshot } from "./health.ts";
 import { accessUnit, type AccessUnit } from "./h264.ts";
 import { openHttpCast } from "./httpcast.ts";
 import { startPanelCast } from "./panel-cast.ts";
-import { canDecodeH264, H264_UNSUPPORTED, H264Player, type PlayerEvents } from "./player.ts";
-import type { Info } from "./wire.ts";
+import { canDecodeH264, H264_UNSUPPORTED, CastPlayer, type PlayerEvents } from "./player.ts";
+import { PIXFMT, type Info } from "./wire.ts";
 
 export type SessionTransport = { kind: "usb"; client: PanelClient } | { kind: "lan"; base: string };
 
 export interface SessionPlayer {
   readonly queue: number;
-  push(data: Uint8Array, ptsUs: number, au: AccessUnit): void | Promise<void>;
+  push(data: Uint8Array, ptsUs: number, au: AccessUnit | null): void | Promise<void>;
   close(): void;
 }
 
@@ -65,13 +65,21 @@ async function defaultOpen(transport: SessionTransport, o: SessionOpenOptions): 
       signal: o.signal,
     });
   }
+  let pixfmt = 0;
   return openHttpCast({
     base: transport.base,
+    source: "auto",
     init: { targetAddressSpace: "local" },
     signal: o.signal,
     onLog: o.onLog,
+    onInfo: (info) => { pixfmt = info.pixfmt; },
     onFrame: (data, ptsUs) => {
       o.health.rx(data.length);
+      if (pixfmt === PIXFMT.MJPEG) {
+        o.health.frame(data.length, true, ptsUs);
+        o.onFrame(data, ptsUs, null);
+        return;
+      }
       const au = accessUnit(data);
       o.health.frame(data.length, au.key, ptsUs);
       o.onFrame(data, ptsUs, au);
@@ -147,7 +155,7 @@ export class CastSession {
     if (this.options.createPlayer) return this.options.createPlayer(fail, events);
     const canvas = this.options.getCanvas?.();
     if (!canvas) return null;
-    return new H264Player(canvas, fail, events);
+    return new CastPlayer(canvas, fail, events);
   }
 
   async start(): Promise<void> {
@@ -169,7 +177,7 @@ export class CastSession {
         health: this.health,
         onFrame: (data, ptsUs, au) => {
           if (!this.live(my)) return;
-          void player?.push(data, ptsUs, au ?? accessUnit(data));
+          void player?.push(data, ptsUs, au);
         },
         onLog: this.options.log,
       });
