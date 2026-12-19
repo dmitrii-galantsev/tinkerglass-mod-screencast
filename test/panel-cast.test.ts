@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { startCast, type CastOptions } from "../web/panel-cast.ts";
 import { Health } from "../web/health.ts";
-import { accessUnits, replayInterface } from "../web/replay.ts";
+import { accessUnits, replayStream } from "../web/replay.ts";
 
 const stream = Uint8Array.from([
   0, 0, 0, 1, 0x67, 0x64, 0, 0x34, 0xac,
@@ -10,62 +10,64 @@ const stream = Uint8Array.from([
 ]);
 
 function options(): CastOptions {
-  const video = replayInterface(accessUnits(stream), { fps: 60 });
+  const video = replayStream(accessUnits(stream), { fps: 60 });
   return {
-    client: { video: { open: async () => {}, send: video.send, recv: video.recv, close: video.close },
+    client: { stream: { open: async () => {}, send: video.send, recv: video.recv, close: video.close },
       launch: async () => {} },
     health: new Health(false), want: { format: "h264" }, onFrame: () => {},
   };
 }
 
-test("panel cast claims video before launch and releases it after streaming", async () => {
+test("panel cast launches the bridge, then opens its stream and closes it after streaming", async () => {
   const o = options();
   const calls: string[] = [];
-  const video = o.client.video;
+  const video = o.client.stream;
   o.client = {
-    video: { ...video, open: async () => { calls.push("open"); }, close: async () => { calls.push("close"); await video.close(); } },
+    stream: { ...video, open: async () => { calls.push("open"); }, close: async () => { calls.push("close"); await video.close(); } },
     launch: async (index) => { calls.push(`launch:${index}`); },
   };
   const cast = await startCast(o);
   assert.equal(cast.info.pixfmt, 1);
   await cast.stop();
-  assert.deepEqual(calls, ["open", "launch:0", "close"]);
+  assert.deepEqual(calls, ["launch:0", "open", "close"]);
 });
 
-test("panel cast releases video when launch fails", async () => {
+test("panel cast opens no stream when the launch fails", async () => {
   const o = options();
-  let closed = false;
-  const video = o.client.video;
+  let opened = false;
+  const video = o.client.stream;
   o.client = {
-    video: { ...video, close: async () => { closed = true; await video.close(); } },
+    stream: { ...video, open: async () => { opened = true; } },
     launch: async () => { throw new Error("launch failed"); },
   };
   await assert.rejects(startCast(o), /launch failed/);
-  assert.equal(closed, true);
+  assert.equal(opened, false);
   assert.equal(o.health.snapshot().state, "ended");
 });
 
-test("panel cast cancels a pending launch and releases video", async () => {
+test("panel cast cancels a pending launch and opens no stream", async () => {
   const o = options();
   const controller = new AbortController();
   const calls: string[] = [];
-  const video = o.client.video;
+  const video = o.client.stream;
   o.signal = controller.signal;
   o.client = {
-    video: { ...video, close: async () => { calls.push("close"); await video.close(); } },
+    stream: { ...video, open: async () => { calls.push("open"); } },
     launch: async () => { calls.push("launch"); controller.abort(); await new Promise<void>(() => {}); },
   };
   await assert.rejects(startCast(o), /cancelled/);
-  assert.deepEqual(calls, ["launch", "close"]);
+  assert.deepEqual(calls, ["launch"]);
   assert.equal(o.health.snapshot().state, "ended");
 });
 
-test("panel cast reports launch and cleanup failures", async () => {
+test("panel cast cancelled while the stream opens reports a failed close too", async () => {
   const o = options();
+  const controller = new AbortController();
+  o.signal = controller.signal;
   o.client = {
-    video: { ...o.client.video, close: async () => { throw new Error("close failed"); } },
-    launch: async () => { throw new Error("launch failed"); },
+    stream: { ...o.client.stream, open: async () => { controller.abort(); }, close: async () => { throw new Error("close failed"); } },
+    launch: async () => {},
   };
-  await assert.rejects(startCast(o), /launch failed.*close failed/);
+  await assert.rejects(startCast(o), /cancelled.*close failed/);
   assert.equal(o.health.snapshot().state, "ended");
 });

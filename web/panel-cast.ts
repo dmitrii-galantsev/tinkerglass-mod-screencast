@@ -4,12 +4,12 @@ import type { Health } from "./health.ts";
 import { hello, newNonce, PIXFMT, ping, quit, Reader, type Info, type Want } from "./wire.ts";
 
 export interface CastOptions {
-  client: Pick<PanelClient, "video" | "launch">;
+  client: Pick<PanelClient, "stream" | "launch">;
   want: Want;
   health: Health;
   onFrame: (data: Uint8Array, info: Info, ptsUs: number, au: AccessUnit | null) => void;
   onLog?: (line: string) => void;
-  /** gives up the start: the interface goes back, and no bridge is launched after it */
+  /** gives up the start: no stream is opened after it */
   signal?: AbortSignal;
 }
 
@@ -28,11 +28,11 @@ const INFO_MS = 5000;
 const NV12_INFO_MS = 2 * panelLimits.liveviewFirstFrameMs + 6000;
 /** A liveview source that gives no frame within this long is taken as unavailable. */
 const FIRST_FRAME_MS = 4000;
-/** Stopping waits this long for QUIT to go out, and again for the interface to close. */
+/** Stopping waits this long for QUIT to go out, and again for the stream to close. */
 const STOP_WAIT_MS = 1000;
 const PING_MS = 1000;
 /** A started cast that hears nothing this long has lost its bridge (STAT comes every second): one
- *  that was replaced or killed sends no DONE, and the read just waits while tg-usbd keeps ep0. */
+ *  that was killed may send no DONE. */
 const SILENT_MS = 4000;
 const CANCELLED = "the start was cancelled";
 
@@ -61,24 +61,26 @@ function signal<T>() {
 }
 
 export async function startCast(o: CastOptions): Promise<Cast> {
-  const where = "USB video interface";
+  const where = "link stream";
   const cancelled = cancelledBy(o.signal);
   const startFailed = (e: unknown) => { o.health.end(e instanceof Error ? e.message : String(e)); return e; };
-  const video = o.client.video;
+  // the bridge first (it listens for the stream once it answers), then its stream; a cancel does
+  // not wait for a launch already sent: that bridge, never opened, exits after its first-client time
+  const video = o.client.stream;
   let opened = false;
   try {
-    if (o.signal?.aborted) throw new Error(CANCELLED);
-    await video.open();
-    opened = true;
     if (o.signal?.aborted) throw new Error(CANCELLED);
     const launching = o.client.launch(0);
     if (await Promise.race([launching.then(() => ""), cancelled]) === CANCELLED || o.signal?.aborted)
       throw new Error(CANCELLED);
+    await video.open();
+    opened = true;
+    if (o.signal?.aborted) throw new Error(CANCELLED);
   } catch (error) {
     if (opened) {
       try { await video.close(); }
       catch (closeError) {
-        throw startFailed(new AggregateError([error, closeError], `cast start failed: ${String(error)}; video close failed: ${String(closeError)}`));
+        throw startFailed(new AggregateError([error, closeError], `cast start failed: ${String(error)}; stream close failed: ${String(closeError)}`));
       }
     }
     throw startFailed(error);
@@ -95,7 +97,7 @@ export async function startCast(o: CastOptions): Promise<Cast> {
   // sends go out in order
   let tail: Promise<void> = Promise.resolve();
   let heard = performance.now();
-  const transport = "USB";
+  const transport = "link";
   // a transport failure or a silent bridge after the start ends the cast as failed and releases the transport
   const lost = (why: string) => { if (running) { failed = true; void stop(why); } };
   const send = (b: Uint8Array) => (tail = tail.then(() => video.send(b)).catch((e) => lost(`${transport}: ${(e as Error).message}`)));
@@ -109,8 +111,7 @@ export async function startCast(o: CastOptions): Promise<Cast> {
   const stop = (why = "stopped") => stopping ??= (async () => {
     running = false;
     clearInterval(pinger);
-    // only once answered: a QUIT the bridge never read stays in the endpoint after the HELO before
-    // it, and a later bridge would answer that HELO and then end the next PC's cast on it
+    // only once answered: a bridge that has not answered has nothing to quit
     if (info) send(quit());
     // the bridge may be gone or not reading: QUIT and the close are best-effort, bounded
     await Promise.race([tail, deadline(STOP_WAIT_MS, "").expired]);
