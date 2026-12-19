@@ -7,20 +7,21 @@
  * built in or shipped). Their entry points are C functions without a public header; the call
  * shapes are declared below, the registration values are in contract/device.json ("liveview").
  * Buffers arrive on a binder thread through a callback and are released by the library when it
- * returns, so the callback copies each access unit out and the sender thread takes them from a
- * bounded queue. When the PC cannot keep up the queue is dropped and the stream resumes at the
- * next access unit that starts with SPS/PPS (an IDR frame, about every 0.7 s): the PC never
- * sees a gap inside a GOP.
+ * returns, so the callback copies each access unit out once, into a frame of the fan-out's ring
+ * (fanout.c), which the viewers send from. A viewer that cannot keep up resumes at the next access
+ * unit that starts with SPS/PPS (an IDR frame, about every 0.7 s): it never sees a gap inside a GOP.
  */
 #include <dlfcn.h>
 #include <errno.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
 #include "bridge.h"
+#include "fanout.h"
 #include "mdc.h"
 #include "tg_contract.h"
 
@@ -31,35 +32,22 @@
 #define SB_EXTRA_LEN 0x58       /* u32 */
 #define EXTRA_MAX TG_LIMIT_LIVEVIEW_EXTRA_MAX
 
+/* g_mu guards the open flag and the generation, and is held while a frame is published: after
+ * liveview_close has taken it no callback of that subscription can publish. */
 static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t g_cv = PTHREAD_COND_INITIALIZER;
-static au_t g_q[TG_LIMIT_LIVEVIEW_QUEUE_MAX];
-static int g_head, g_count;
-static size_t g_bytes;
-static int g_need_key = 1, g_open, g_dead;
-static unsigned long g_dropped, g_callbacks;
+static int g_open;
+static unsigned g_gen;
+static atomic_ulong g_dropped, g_callbacks;
 static void *g_svc, *g_rx;
 
 static uint32_t rd32(const uint8_t *p) { uint32_t v; memcpy(&v, p, 4); return v; }
 static uint64_t rd64(const uint8_t *p) { uint64_t v; memcpy(&v, p, 8); return v; }
 
-static void flush_locked(void) {
-    for (; g_count; g_count--, g_head = (g_head + 1) % TG_LIMIT_LIVEVIEW_QUEUE_MAX) {
-        free(g_q[g_head].data);
-        g_dropped++;
-    }
-    g_bytes = 0;
-}
-
-/* An access unit that never reaches the queue: the frames that depend on it are useless to the
- * PC, which sees no gap in seq, so the stream resumes at the next IDR frame. */
+/* An access unit that never reaches the ring: the frames that depend on it are useless to a
+ * viewer, which sees no gap in seq, so every viewer resumes at the next IDR frame. */
 static void lost(void) {
-    pthread_mutex_lock(&g_mu);
-    if (g_open) {
-        g_dropped++;
-        g_need_key = 1;
-    }
-    pthread_mutex_unlock(&g_mu);
+    atomic_fetch_add(&g_dropped, 1);
+    cast_gap();
 }
 
 static void on_buffer(void *attr, void *buf, int flag, void *ctx) {
@@ -70,39 +58,33 @@ static void on_buffer(void *attr, void *buf, int flag, void *ctx) {
     uint32_t len = rd32(sb + SB_PAYLOAD_LEN), eo = rd32(sb + SB_EXTRA_OFF), es = rd32(sb + SB_EXTRA_LEN);
     if (!len) return;
     pthread_mutex_lock(&g_mu);
-    g_callbacks++;
+    int open = g_open;
+    unsigned gen = g_gen;
     pthread_mutex_unlock(&g_mu);
+    if (!open) return;
+    atomic_fetch_add(&g_callbacks, 1);
     if (len > TG_LIMIT_LIVEVIEW_AU_MAX) { lost(); return; }
     if (es && (es > EXTRA_MAX || eo < len || eo - len > EXTRA_MAX)) es = 0;
     uint8_t *va = NULL;
     if (mdc.mem_map(mh, (void **)&va) != 0 || !va) { lost(); return; }
-    uint8_t *au = malloc((size_t)es + len);
-    if (au) {
-        if (es) memcpy(au, va + eo, es);
-        memcpy(au + es, va, len);
+    /* the one copy out of DJI's mapping: the ring's frame is what every viewer sends from */
+    cast_frame *f = cast_frame_new((size_t)es + len);
+    if (f) {
+        if (es) memcpy(f->data, va + eo, es);
+        memcpy(f->data + es, va, len);
     }
     mdc.mem_unmap(mh);
-    if (!au) { lost(); return; }
+    if (!f) { lost(); return; }
     /* a decodable start: SPS ahead of the IDR slice */
-    int key = es > 4 && (au[4] & 31) == 7;
-    size_t n = (size_t)es + len;
+    f->key = es > 4 && (f->data[4] & 31) == 7;
+    f->pts_us = now_us();
     pthread_mutex_lock(&g_mu);
-    int keep = g_open;
-    if (keep && (g_count == TG_LIMIT_LIVEVIEW_QUEUE_MAX || g_bytes + n > TG_LIMIT_LIVEVIEW_QUEUE_BYTES)) {
-        flush_locked();                 /* the PC is behind: start over at the next IDR frame */
-        g_need_key = 1;
+    if (g_open && gen == g_gen) {
+        cast_publish(f);
+        f = NULL;
     }
-    if (keep && g_need_key && !key) { keep = 0; g_dropped++; }
-    if (!keep) {
-        pthread_mutex_unlock(&g_mu);
-        free(au);
-        return;
-    }
-    g_need_key = 0;
-    g_q[(g_head + g_count++) % TG_LIMIT_LIVEVIEW_QUEUE_MAX] = (au_t){ au, n, now_us(), key };
-    g_bytes += n;
-    pthread_cond_signal(&g_cv);
     pthread_mutex_unlock(&g_mu);
+    cast_unref(f);
 }
 
 static void on_channel_changed(void *attr, void *chan, void *ctx) {
@@ -113,21 +95,16 @@ static void on_channel_changed(void *attr, void *chan, void *ctx) {
 static void on_status(int status, void *user) {
     (void)user;
     if (status != 1) return;            /* 1: the service died */
-    pthread_mutex_lock(&g_mu);
-    g_dead = 1;
-    pthread_cond_broadcast(&g_cv);
-    pthread_mutex_unlock(&g_mu);
+    cast_source_died("liveview: the media data service died");
 }
 
 int liveview_open(char *why, size_t n) {
     char r[160];
     if (mdc_load(r, sizeof r) < 0) { snprintf(why, n, "liveview: %s", r); return -1; }
     pthread_mutex_lock(&g_mu);
-    g_head = g_count = 0;
-    g_bytes = 0;
-    g_need_key = 1;
-    g_dead = 0;
-    g_dropped = g_callbacks = 0;
+    atomic_store(&g_dropped, 0);
+    atomic_store(&g_callbacks, 0);
+    g_gen++;
     g_open = 1;
     pthread_mutex_unlock(&g_mu);
     if (mdc.connect(0, on_status, NULL, &g_svc) != 0) {
@@ -170,42 +147,11 @@ int liveview_open(char *why, size_t n) {
     return 0;
 }
 
-int liveview_next(au_t *out, int ms) {
-    struct timespec ts;
-    clock_gettime(CLOCK_REALTIME, &ts);
-    ts.tv_sec += ms / 1000;
-    ts.tv_nsec += (long)(ms % 1000) * 1000000L;
-    if (ts.tv_nsec >= 1000000000L) { ts.tv_nsec -= 1000000000L; ts.tv_sec++; }
-    pthread_mutex_lock(&g_mu);
-    while (!g_count && !g_dead) if (pthread_cond_timedwait(&g_cv, &g_mu, &ts) == ETIMEDOUT) break;
-    int r;
-    if (g_count) {
-        *out = g_q[g_head];
-        g_head = (g_head + 1) % TG_LIMIT_LIVEVIEW_QUEUE_MAX;
-        g_count--;
-        g_bytes -= out->n;
-        r = 1;
-    } else {
-        r = g_dead ? -1 : 0;
-    }
-    pthread_mutex_unlock(&g_mu);
-    return r;
-}
-
 void liveview_counters(lv_counters_t *c) {
-    pthread_mutex_lock(&g_mu);
-    c->callbacks = g_callbacks;
-    c->dropped = g_dropped;
-    c->queue = (unsigned)g_count;
+    c->callbacks = atomic_load(&g_callbacks);
+    c->dropped = atomic_load(&g_dropped);
+    c->queue = 0;
     c->t = now_us();
-    pthread_mutex_unlock(&g_mu);
-}
-
-void liveview_restart(void) {
-    pthread_mutex_lock(&g_mu);
-    flush_locked();
-    g_need_key = 1;
-    pthread_mutex_unlock(&g_mu);
 }
 
 void liveview_close(void) {
@@ -215,7 +161,4 @@ void liveview_close(void) {
     if (g_rx) mdc.receiver_release(g_rx);
     if (g_svc) mdc.disconnect(g_svc);
     g_rx = g_svc = NULL;
-    pthread_mutex_lock(&g_mu);
-    flush_locked();
-    pthread_mutex_unlock(&g_mu);
 }

@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#000">
+<title>Screen Cast</title>
+<style>
+  /* the picture is the page: it fills the screen and scales with it; the labels grow with the screen and stay out of the notch */
+  html, body { margin: 0; height: 100%; background: #000; color: #e8e8e8; font: max(16px, 0.8vw)/1.35 system-ui, sans-serif; overflow: hidden; }
+  video { position: fixed; inset: 0; width: 100%; height: 100%; background: #000; object-fit: contain; }
+  canvas { position: fixed; inset: 0; width: 100%; height: 100%; background: #000; object-fit: contain; }
+  [hidden] { display: none !important; }
+  #card { position: fixed; inset: 0; background: #000; display: flex; flex-direction: column; justify-content: center; align-items: center;
+    padding: 24px max(24px, env(safe-area-inset-right)) 24px max(24px, env(safe-area-inset-left)); text-align: center; font-size: 1em; color: #bbb; }
+  #card .t { color: #fff; font-size: 1.25em; margin: 0 0 8px; }
+  #chip { position: fixed; left: max(12px, env(safe-area-inset-left)); bottom: calc(12px + env(safe-area-inset-bottom)); max-width: 80vw; padding: 6px 14px;
+    border-radius: 999px; background: #000c; color: #ccc; font-size: max(15px, 0.8vw); pointer-events: none; }
+  #chip[data-state="live"] { color: #8f8; }
+  #chip[data-state="ended"] { color: #f99; }
+  #stat { position: fixed; right: max(12px, env(safe-area-inset-right)); bottom: calc(12px + env(safe-area-inset-bottom)); color: #999; font-size: max(14px, 0.7vw);
+    font-variant-numeric: tabular-nums; pointer-events: none; }
+</style>
+</head>
+<body>
+<video id="video" muted playsinline autoplay disableRemotePlayback></video>
+<canvas id="canvas" hidden></canvas>
+<div id="card" hidden></div>
+<div id="chip" data-state="waiting">waiting</div>
+<div id="stat"></div>
+<script>/*VIEWER*/</script>
+</body>
+</html>

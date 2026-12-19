@@ -1,24 +1,27 @@
-// A whole session against a recorded stream (web/replay.ts instead of USB): what the panel and
-// `tg screencast` see of the bridge, and the liveview refusing.
+// A whole Screen Cast session against a recorded stream (web/replay.ts instead of USB): what the
+// panel sees of the bridge, the liveview refusing, cancellation, and the panel host's transport.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { seam, startCast, type Cast, type CastOptions } from "../web/cast.ts";
+import type { PanelClient } from "#tg/panel";
+import { startCast, type Cast, type Pipe } from "../web/cast.ts";
 import { Health } from "../web/health.ts";
+import { startPanelCast } from "../web/panel-cast.ts";
 import { accessUnits, replayInterface } from "../web/replay.ts";
-import { hello, PIXFMT } from "../web/wire.ts";
+import { hello, PIXFMT, type Want } from "../web/wire.ts";
 
 const nal = (...b: number[]) => [0, 0, 0, 1, ...b];
 const stream = Uint8Array.from([
   ...nal(0x67, 0x64, 0, 0x34, 0xac), ...nal(0x68, 0xee, 0x3c), ...nal(0x65, 0xb8, 1, 2, 3),
   ...nal(0x61, 0x9a, 4), ...nal(0x61, 0x9a, 5),
 ]);
-
-const control = { launch: async () => ({ pid: 1 }) } as unknown as CastOptions["control"];
-const opts = (health: Health, frames: { key: boolean }[] = []): CastOptions => ({
-  usb: {} as USBDevice, control, role: 3, client: "test", health, want: { format: "h264" },
-  onFrame: (_d, _i, _p, au) => { frames.push({ key: !!au?.key }); },
-});
 const sleep = (ms: number) => new Promise((ok) => setTimeout(ok, ms));
+
+function opts(pipe: Pipe, health: Health, want: Want = { format: "h264" }, frames: { key: boolean }[] = []) {
+  return {
+    pipe, health, want, transport: "USB" as const,
+    onFrame: (_d: Uint8Array, _i: unknown, _p: number, au: { key?: boolean } | null) => { frames.push({ key: !!au?.key }); },
+  };
+}
 
 test("access units of a recording keep SPS/PPS with their IDR slice", () => {
   const au = accessUnits(stream);
@@ -28,12 +31,12 @@ test("access units of a recording keep SPS/PPS with their IDR slice", () => {
 });
 
 test("a session starts at the first frame, learns the clock and reports live", async () => {
-  seam.video = async () => replayInterface(accessUnits(stream), { fps: 60, deviceOffsetUs: 7_000_000 });
+  const pipe = replayInterface(accessUnits(stream), { fps: 60, deviceOffsetUs: 7_000_000 });
   let cast: Cast | undefined;
   try {
     const health = new Health(false);
     const frames: { key: boolean }[] = [];
-    cast = await startCast(opts(health, frames));
+    cast = await startCast(opts(pipe, health, { format: "h264" }, frames));
     await sleep(1300);
     const s = health.snapshot();
     assert.equal(s.state, "live");
@@ -46,96 +49,53 @@ test("a session starts at the first frame, learns the clock and reports live", a
     assert.equal(health.snapshot().state, "ended");
   } finally {
     await cast?.stop("done");
-    delete seam.video;
   }
 });
 
 test("a second stop waits for the shutdown already under way", async () => {
   const iface = replayInterface(accessUnits(stream), { fps: 60 });
-  seam.video = async () => ({ ...iface, close: async () => { await sleep(300); await iface.close(); } });
+  const slow: Pipe = { send: iface.send, recv: iface.recv, close: async () => { await sleep(300); await iface.close(); } };
   let cast: Cast | undefined;
   try {
     const health = new Health(false);
-    cast = await startCast(opts(health));
+    cast = await startCast(opts(slow, health));
     void cast.stop("first");
     await cast.stop("second");
     assert.equal(health.snapshot().state, "ended");
     assert.equal(await cast.ended, "first");
   } finally {
     await cast?.stop();
-    delete seam.video;
   }
 });
 
 test("a refusing bridge fails the start with its reason", async () => {
-  seam.video = async () => replayInterface(accessUnits(stream), { refuse: "liveview: cannot load libmdcclient.so" });
-  try {
-    await assert.rejects(startCast(opts(new Health(false))), /the goggles ended the cast: liveview: cannot load libmdcclient\.so/);
-    seam.video = async () => replayInterface(accessUnits(stream), { refuse: "the USB video interface is in use by pcdisplay (pid 9): close it first" });
-    await assert.rejects(startCast(opts(new Health(false))), /in use by pcdisplay/);
-  } finally { delete seam.video; }
+  await assert.rejects(startCast(opts(replayInterface(accessUnits(stream), { refuse: "liveview: cannot load libmdcclient.so" }), new Health(false))),
+    /the goggles ended the cast: liveview: cannot load libmdcclient\.so/);
+  await assert.rejects(startCast(opts(replayInterface(accessUnits(stream), { refuse: "the USB video interface is in use by pcdisplay (pid 9): close it first" }), new Health(false))),
+    /in use by pcdisplay/);
 });
 
 test("a drone source that announces NV12 and then refuses fails the start", async () => {
-  seam.video = async () => replayInterface(accessUnits(stream), { pixfmt: PIXFMT.NV12, refuse: "drone: no video channel" });
-  try {
-    await assert.rejects(startCast({ ...opts(new Health(false)), want: { format: "nv12" } }), /the goggles ended the cast: drone: no video channel/);
-  } finally { delete seam.video; }
+  await assert.rejects(startCast(opts(replayInterface(accessUnits(stream), { pixfmt: PIXFMT.NV12, refuse: "drone: no video channel" }), new Health(false), { format: "nv12" })),
+    /the goggles ended the cast: drone: no video channel/);
 });
 
-test("the bridge is not launched when the video interface cannot be claimed", async () => {
-  let launched = false;
-  seam.video = async () => { throw new Error("video interface is in use"); };
-  try {
-    const control = { launch: async () => { launched = true; return { pid: 1 }; } } as unknown as CastOptions["control"];
-    const health = new Health(false);
-    await assert.rejects(startCast({ ...opts(health), control }), /in use/);
-    assert.equal(launched, false);
-    assert.equal(health.snapshot().state, "ended");                  // not left "connecting"
-    assert.match(health.snapshot().detail, /in use/);
-  } finally { delete seam.video; }
-});
-
-test("the video interface is released when the launch fails", async () => {
-  let closed = false;
-  const iface = replayInterface(accessUnits(stream));
-  seam.video = async () => ({ ...iface, close: async () => { closed = true; await iface.close(); } });
-  try {
-    const control = { launch: async () => { throw new Error("no such entry"); }, readWhole: async () => null } as unknown as CastOptions["control"];
-    const health = new Health(false);
-    await assert.rejects(startCast({ ...opts(health), control }), /no such entry/);
-    assert.equal(closed, true);
-    assert.equal(health.snapshot().state, "ended");
-    assert.match(health.snapshot().detail, /no such entry/);
-  } finally { delete seam.video; }
+test("the demo's liveview recording refuses the drone source instead of showing nothing", async () => {
+  await assert.rejects(startCast(opts(replayInterface(accessUnits(stream), { fps: 60 }), new Health(false), { format: "nv12" })),
+    /the drone source needs goggles/);
 });
 
 test("a USB failure after the first frame is a failed cast, a stop is not", async () => {
   const iface = replayInterface(accessUnits(stream), { fps: 60 });
   let broken = false;
-  seam.video = async () => ({ ...iface, recv: async () => { if (broken) throw new Error("LIBUSB_ERROR_NO_DEVICE"); return iface.recv(); } });
-  try {
-    const cast = await startCast(opts(new Health(false)));
-    broken = true;
-    assert.match(await cast.ended, /^USB: LIBUSB_ERROR_NO_DEVICE/);
-    assert.equal(cast.failed(), true);
-    seam.video = async () => replayInterface(accessUnits(stream), { fps: 60 });
-    const ok = await startCast(opts(new Health(false)));
-    await ok.stop("stopped here");
-    assert.equal(ok.failed(), false);
-  } finally { delete seam.video; }
-});
-
-test("a replay bound to one device leaves other devices alone", async () => {
-  const fake = {} as USBDevice;
-  seam.usb = fake;
-  seam.video = async () => replayInterface(accessUnits(stream), { fps: 60 });
-  try {
-    const cast = await startCast({ ...opts(new Health(false)), usb: fake });
-    await cast.stop();
-    // another device goes to WebUSB, which this fake lacks
-    await assert.rejects(startCast(opts(new Health(false))));
-  } finally { delete seam.video; delete seam.usb; }
+  const pipe: Pipe = { send: iface.send, recv: async () => { if (broken) throw new Error("LIBUSB_ERROR_NO_DEVICE"); return iface.recv(); }, close: iface.close };
+  const cast = await startCast(opts(pipe, new Health(false)));
+  broken = true;
+  assert.match(await cast.ended, /^USB: LIBUSB_ERROR_NO_DEVICE/);
+  assert.equal(cast.failed(), true);
+  const ok = await startCast(opts(replayInterface(accessUnits(stream), { fps: 60 }), new Health(false)));
+  await ok.stop("stopped here");
+  assert.equal(ok.failed(), false);
 });
 
 test("a replay held up by a paused timer resumes at a key frame instead of queuing every missed frame", async () => {
@@ -159,244 +119,165 @@ test("a replay held up by a paused timer resumes at a key frame instead of queui
 test("a bridge that goes silent after the start fails the cast and gives the interface back", async () => {
   const iface = replayInterface(accessUnits(stream), { fps: 60 });
   let silent = false, closed = false;
-  seam.video = async () => ({
-    ...iface,
-    recv: async () => silent ? new Promise<Uint8Array>(() => {}) : iface.recv(),   // replaced: no DONE, the read never ends
+  const pipe: Pipe = {
+    send: iface.send,
+    recv: async () => silent ? new Promise<Uint8Array>(() => {}) : iface.recv(),
     close: async () => { closed = true; await iface.close(); },
-  });
-  try {
-    const cast = await startCast(opts(new Health(false)));
-    silent = true;
-    assert.match(await cast.ended, /sent nothing for 4 s/);
-    assert.equal(cast.failed(), true);
-    assert.equal(closed, true);
-  } finally { delete seam.video; }
+  };
+  const cast = await startCast(opts(pipe, new Health(false)));
+  silent = true;
+  assert.match(await cast.ended, /sent nothing for 4 s/);
+  assert.equal(cast.failed(), true);
+  assert.equal(closed, true);
 });
 
 test("a failed USB write after the start fails the cast", async () => {
   const iface = replayInterface(accessUnits(stream), { fps: 60 });
   let broken = false;
-  seam.video = async () => ({ ...iface, send: async (b: Uint8Array) => { if (broken) throw new Error("LIBUSB_ERROR_PIPE"); return iface.send(b); } });
-  try {
-    const cast = await startCast(opts(new Health(false)));
-    broken = true;
-    assert.match(await cast.ended, /^USB: LIBUSB_ERROR_PIPE/);
-    assert.equal(cast.failed(), true);
-  } finally { delete seam.video; }
-});
-
-test("the demo's liveview recording refuses the drone source instead of showing nothing", async () => {
-  seam.video = async () => replayInterface(accessUnits(stream), { fps: 60 });
-  try {
-    await assert.rejects(startCast({ ...opts(new Health(false)), want: { format: "nv12" } }), /the drone source needs goggles/);
-  } finally { delete seam.video; }
-});
-
-test("a start given up while the interface is claimed launches no bridge and gives the interface back", async () => {
-  const iface = replayInterface(accessUnits(stream));
-  const ctl = new AbortController();
-  let closed = false, launched = false;
-  seam.video = async () => { ctl.abort(); return { ...iface, close: async () => { closed = true; await iface.close(); } }; };
-  try {
-    const control = { launch: async () => { launched = true; return { pid: 1 }; } } as unknown as CastOptions["control"];
-    await assert.rejects(startCast({ ...opts(new Health(false)), control, signal: ctl.signal }), /cancelled/);
-    assert.equal(launched, false);
-    assert.equal(closed, true);
-  } finally { delete seam.video; }
+  const pipe: Pipe = { send: async (b) => { if (broken) throw new Error("LIBUSB_ERROR_PIPE"); return iface.send(b); }, recv: iface.recv, close: iface.close };
+  const cast = await startCast(opts(pipe, new Health(false)));
+  broken = true;
+  assert.match(await cast.ended, /^USB: LIBUSB_ERROR_PIPE/);
+  assert.equal(cast.failed(), true);
 });
 
 test("a start given up while waiting for the bridge ends at once and gives the interface back", async () => {
   const iface = replayInterface(accessUnits(stream));
   const ctl = new AbortController();
   let closed = false;
-  seam.video = async () => ({
-    ...iface,
-    recv: () => new Promise<Uint8Array>(() => {}),                 // a bridge that never answers
-    close: async () => { closed = true; await iface.close(); },
-  });
-  try {
-    const t0 = performance.now();
-    setTimeout(() => ctl.abort(), 100);
-    await assert.rejects(startCast({ ...opts(new Health(false)), signal: ctl.signal }), /cancelled/);
-    assert.ok(performance.now() - t0 < 3000, `${performance.now() - t0} ms`);
-    assert.equal(closed, true);
-  } finally { delete seam.video; }
-});
-
-test("a start given up while the launch is pending gives the interface back at once and never says HELO", async () => {
-  const iface = replayInterface(accessUnits(stream));
-  const ctl = new AbortController();
-  let closed = false, writes = 0, controlClosed = false;
-  seam.video = async () => ({
-    ...iface,
-    send: async (b: Uint8Array) => { writes++; return iface.send(b); },
-    close: async () => { closed = true; await iface.close(); },
-  });
-  let reply!: (r: { pid: number }) => void;
-  const control = {
-    launch: () => new Promise((ok) => { reply = ok; }),
-    close: async () => { controlClosed = true; },
-  } as unknown as CastOptions["control"];
-  try {
-    const starting = startCast({ ...opts(new Health(false)), control, signal: ctl.signal });
-    await sleep(20);
-    const t0 = performance.now();
-    ctl.abort();
-    const outcome = await Promise.race([starting.then(() => "started", (e: Error) => e.message), sleep(500).then(() => "still waiting")]);
-    assert.match(outcome, /cancelled/);
-    assert.ok(performance.now() - t0 < 200, `${performance.now() - t0} ms`);
-    assert.equal(closed, true);
-    reply({ pid: 1 });                                            // the launch answers after the cancel
-    await sleep(50);
-    assert.equal(writes, 0);
-    assert.equal(controlClosed, false, "the shared control link stays open");
-  } finally {
-    reply?.({ pid: 1 });
-    delete seam.video;
-  }
-});
-
-test("a start with its own control link, given up while the launch is pending, frees control 0 before a retry claims it", async () => {
-  // WebUSB releases an interface by number: a late release of the first link would drop the retry's claim
-  let holder = 0, links = 0;
-  const lost: number[] = [];
-  const replies: ((r: { pid: number }) => void)[] = [];
-  seam.control = async () => {
-    const id = ++links;
-    holder = id;
-    return {
-      launch: () => new Promise((ok, fail) => {
-        replies.push((r) => (holder === id ? ok(r) : fail(new Error(`control 0 is no longer link ${id}'s`))));
-      }),
-      close: async () => { if (holder !== id && holder) lost.push(holder); holder = 0; },
-    } as unknown as NonNullable<CastOptions["control"]>;
-  };
-  seam.video = async () => replayInterface(accessUnits(stream), { fps: 60 });
-  const ctl = new AbortController();
-  let retry: Cast | undefined;
-  try {
-    const first = startCast({ ...opts(new Health(false)), control: null, signal: ctl.signal });
-    await sleep(20);
-    ctl.abort();
-    await assert.rejects(first, /cancelled/);
-    const second = startCast({ ...opts(new Health(false)), control: null });
-    while (replies.length < 2) await sleep(1);
-    replies[0]({ pid: 1 });                                       // the first launch answers while the retry's is pending
-    await sleep(10);
-    replies[1]({ pid: 2 });
-    retry = await second;
-    assert.deepEqual(lost, [], "no link released another one's claim");
-    assert.equal(links, 2);
-  } finally {
-    await retry?.stop();
-    delete seam.video;
-    delete seam.control;
-  }
-});
-
-test("a start given up while its own control link closes after the launch says nothing on the video interface", async () => {
-  const iface = replayInterface(accessUnits(stream));
-  let writes = 0, closing!: () => void;
-  seam.video = async () => ({ ...iface, send: async (b: Uint8Array) => { writes++; return iface.send(b); } });
-  seam.control = async () => ({
-    launch: async () => ({ pid: 1 }),
-    close: () => new Promise<void>((ok) => { closing = ok; }),
-  }) as unknown as NonNullable<CastOptions["control"]>;
-  const ctl = new AbortController();
-  try {
-    const starting = startCast({ ...opts(new Health(false)), control: null, signal: ctl.signal });
-    while (!closing) await sleep(1);
-    ctl.abort();
-    closing();
-    await assert.rejects(starting, /cancelled/);
-    await sleep(20);
-    assert.equal(writes, 0);
-  } finally {
-    closing?.();
-    delete seam.video;
-    delete seam.control;
-  }
-});
-
-test("a retry is refused until an own control link whose release outlasts the cancel is released", async () => {
-  const usb = {} as USBDevice;
-  let links = 0, released!: () => void;
-  const replies: (() => void)[] = [];
-  seam.control = async () => {
-    const id = ++links;
-    return {
-      launch: () => (id === 1 ? new Promise((ok) => { replies.push(() => ok({ pid: 1 })); }) : Promise.resolve({ pid: 2 })),
-      close: () => (id === 1 ? new Promise<void>((ok) => { released = ok; }) : Promise.resolve()),
-    } as unknown as NonNullable<CastOptions["control"]>;
-  };
-  seam.video = async () => replayInterface(accessUnits(stream), { fps: 60 });
-  const ctl = new AbortController();
-  let retry: Cast | undefined;
-  try {
-    const first = startCast({ ...opts(new Health(false)), usb, control: null, signal: ctl.signal });
-    while (!replies.length) await sleep(1);
-    ctl.abort();
-    await assert.rejects(first, /cancelled/);                      // after the 1 s bound, control 0 not yet released
-    await assert.rejects(startCast({ ...opts(new Health(false)), usb, control: null }), /still being released/);
-    assert.equal(links, 1, "control 0 was not claimed again");
-    released();
-    await sleep(0);
-    retry = await startCast({ ...opts(new Health(false)), usb, control: null });
-    assert.equal(links, 2);
-  } finally {
-    released?.();
-    await retry?.stop();
-    delete seam.video;
-    delete seam.control;
-  }
-});
-
-test("a start given up while its own control link never finishes closing still gives the video interface back", async () => {
-  const iface = replayInterface(accessUnits(stream));
-  let writes = 0, closed = false, closing = false;
-  seam.video = async () => ({
-    ...iface,
-    send: async (b: Uint8Array) => { writes++; return iface.send(b); },
-    close: async () => { closed = true; await iface.close(); },
-  });
-  seam.control = async () => ({
-    launch: async () => ({ pid: 1 }),
-    close: () => { closing = true; return new Promise<void>(() => {}); },
-  }) as unknown as NonNullable<CastOptions["control"]>;
-  const ctl = new AbortController();
-  try {
-    const starting = startCast({ ...opts(new Health(false)), control: null, signal: ctl.signal });
-    while (!closing) await sleep(1);
-    ctl.abort();
-    const outcome = await Promise.race([starting.then(() => "started", (e: Error) => e.message), sleep(500).then(() => "still waiting")]);
-    assert.match(outcome, /cancelled/);
-    assert.equal(closed, true);
-    assert.equal(writes, 0);
-  } finally {
-    delete seam.video;
-    delete seam.control;
-  }
-});
-
-test("a network start given up while waiting for the bridge ends at once and closes the connection", async () => {
-  const ctl = new AbortController();
-  let closed = false;
-  const pipe = { send: async () => {}, recv: () => new Promise<Uint8Array>(() => {}), close: async () => { closed = true; } };
+  const pipe: Pipe = { send: iface.send, recv: () => new Promise<Uint8Array>(() => {}), close: async () => { closed = true; await iface.close(); } };
   const t0 = performance.now();
   setTimeout(() => ctl.abort(), 100);
-  await assert.rejects(startCast({ ...opts(new Health(false)), usb: undefined, pipe, signal: ctl.signal }), /cancelled/);
+  await assert.rejects(startCast({ ...opts(pipe, new Health(false)), signal: ctl.signal }), /cancelled/);
   assert.ok(performance.now() - t0 < 3000, `${performance.now() - t0} ms`);
   assert.equal(closed, true);
 });
 
-test("a network start given up before it began writes nothing", async () => {
+test("a start given up before it began writes nothing and closes the pipe", async () => {
   const ctl = new AbortController();
   ctl.abort();
   let writes = 0, closed = false;
-  const pipe = { send: async () => { writes++; }, recv: () => new Promise<Uint8Array>(() => {}), close: async () => { closed = true; } };
+  const pipe: Pipe = { send: async () => { writes++; }, recv: () => new Promise<Uint8Array>(() => {}), close: async () => { closed = true; } };
   const health = new Health(false);
-  await assert.rejects(startCast({ ...opts(health), usb: undefined, pipe, signal: ctl.signal }), /cancelled/);
+  await assert.rejects(startCast({ ...opts(pipe, health), signal: ctl.signal }), /cancelled/);
   assert.equal(writes, 0);
   assert.equal(closed, true);
   assert.equal(health.snapshot().state, "ended");
+});
+
+function fakeClient(opts: {
+  video?: () => Pipe;
+  launch?: (index: number, args?: string[], options?: { replace?: boolean }) => Promise<{ alreadyRunning: boolean }>;
+  writeRunFile?: (name: string, bytes: Uint8Array) => Promise<void>;
+  readFile?: (path: string) => Promise<Uint8Array>;
+}) {
+  const launches: { index: number; args: string[]; replace?: boolean }[] = [];
+  const written: { name: string; text: string }[] = [];
+  let opened = 0, closed = 0;
+  let video: Pipe | null = null;
+  const client = {
+    video: {
+      open: async () => { opened++; video = (opts.video ?? (() => replayInterface(accessUnits(stream), { fps: 60 })))(); },
+      send: async (b: Uint8Array) => video!.send(b),
+      recv: async () => video!.recv(),
+      close: async () => { closed++; await video?.close(); video = null; },
+    },
+    launch: async (index: number, args: string[] = [], o?: { replace?: boolean }) => {
+      launches.push({ index, args, replace: o?.replace });
+      return opts.launch ? opts.launch(index, args, o) : { alreadyRunning: false };
+    },
+    writeRunFile: async (name: string, bytes: Uint8Array) => {
+      written.push({ name, text: new TextDecoder().decode(bytes) });
+      if (opts.writeRunFile) await opts.writeRunFile(name, bytes);
+    },
+    readFile: (path: string) => opts.readFile ? opts.readFile(path) : Promise.reject(new Error("no file")),
+  } as unknown as PanelClient;
+  return { client, launches, written, opened: () => opened, closed: () => closed };
+}
+
+test("the panel starts the bridge without replacing a running one and asks it for USB through a request file", async () => {
+  const launches: { index: number; args: string[]; replace?: boolean }[] = [];
+  const f = fakeClient({
+    launch: async (index, args = [], o) => { launches.push({ index, args, replace: o?.replace }); return { alreadyRunning: true }; },
+  });
+  const lines: string[] = [];
+  const cast = await startPanelCast({
+    client: f.client, health: new Health(false), want: { format: "h264" },
+    onFrame: () => {}, onLog: (l) => lines.push(l),
+  });
+  await sleep(300);
+  try {
+    assert.deepEqual(launches, [{ index: 0, args: [], replace: false }], "never replace: the other viewers would end");
+    assert.equal(f.written.length, 1);
+    assert.match(f.written[0].name, /^req-panel-\d+-\d+$/);
+    assert.equal(f.written[0].text, "usb\n");
+    assert.ok(lines.some((l) => /running bridge/.test(l)));
+  } finally { await cast.stop("done"); }
+});
+
+test("a bridge that was not running is started for USB and no request is written", async () => {
+  const f = fakeClient({});
+  const cast = await startPanelCast({ client: f.client, health: new Health(false), want: { format: "h264" }, onFrame: () => {} });
+  await cast.stop("done");
+  assert.equal(f.written.length, 0);
+  assert.deepEqual(f.launches, [{ index: 0, args: [], replace: false }]);
+});
+
+test("a failed video open launches no bridge and fails the start", async () => {
+  let launched = false;
+  const f = fakeClient({ video: () => { throw new Error("video interface is in use"); }, launch: async () => { launched = true; return { alreadyRunning: false }; } });
+  const health = new Health(false);
+  await assert.rejects(startPanelCast({ client: f.client, health, want: { format: "h264" }, onFrame: () => {} }), /in use/);
+  assert.equal(launched, false);
+  assert.equal(health.snapshot().state, "ended");
+  assert.match(health.snapshot().detail, /in use/);
+});
+
+test("a request file that cannot be written fails the start with the reason", async () => {
+  const f = fakeClient({
+    launch: async () => ({ alreadyRunning: true }),
+    writeRunFile: async () => { throw new Error("no space left"); },
+  });
+  await assert.rejects(startPanelCast({ client: f.client, health: new Health(false), want: { format: "h264" }, onFrame: () => {} }), /no space left/);
+  assert.equal(f.closed(), 1);
+});
+
+test("a launch failure carries the bridge's last log line and releases the video interface", async () => {
+  const log = new TextEncoder().encode("10 mode usb\n20 not serving: the network mod has no link to give (switch Network on)\n");
+  const f = fakeClient({
+    launch: async () => { throw new Error("waiting for ready timed out"); },
+    readFile: async (path) => {
+      assert.match(path, /run\/screencast\/bridge\.log$/);
+      return log;
+    },
+  });
+  const health = new Health(false);
+  await assert.rejects(startPanelCast({ client: f.client, health, want: { format: "h264" }, onFrame: () => {} }),
+    /waiting for ready timed out: not serving: the network mod has no link to give/);
+  assert.equal(f.closed(), 1);
+  assert.match(health.snapshot().detail, /network mod has no link/);
+});
+
+test("a launch failure keeps its own reason when the bridge log cannot be read", async () => {
+  const f = fakeClient({
+    launch: async () => { throw new Error("control link closed"); },
+    readFile: async () => { throw new Error("file not found"); },
+  });
+  await assert.rejects(startPanelCast({ client: f.client, health: new Health(false), want: { format: "h264" }, onFrame: () => {} }),
+    /^Error: control link closed$/);
+});
+
+test("cancelling while the launch waits closes the video interface and starts nothing else", async () => {
+  const controller = new AbortController();
+  const f = fakeClient({
+    launch: async () => {
+      controller.abort();
+      await new Promise<void>(() => {});
+      return { alreadyRunning: false };
+    },
+  });
+  await assert.rejects(startPanelCast({
+    client: f.client, health: new Health(false), want: { format: "h264" }, onFrame: () => {}, signal: controller.signal,
+  }), /cancelled/);
+  assert.equal(f.closed(), 1);
 });
