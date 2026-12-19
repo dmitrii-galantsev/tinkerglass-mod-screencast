@@ -25,7 +25,7 @@
     <span class="pill {tone}">{snap.state}</span>
     {#if snap.detail}<span class="small muted">{snap.detail}</span>{/if}
     {#if snap.info}
-      <span class="small mono muted">{snap.info.w}×{snap.info.h} {codecName[snap.info.pixfmt] ?? "?"}</span>
+      <span class="small mono muted">{snap.info.w}×{snap.info.h} {codecName[snap.info.pixfmt] ?? "?"} {snap.info.fps}</span>
     {/if}
   </div>
   <dl class="grid small">
