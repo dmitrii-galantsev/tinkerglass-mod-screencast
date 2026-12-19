@@ -149,7 +149,7 @@ export function main(): void {
     redraw();
     if (!playing) return;
     const pixfmt = playing.info.pixfmt;
-    const automatic = observeAutomatic(codecSwitch, fpsFallback, prefs, s, pixfmt, now);
+    const automatic = observeAutomatic(codecSwitch, fpsFallback, prefs, s, pixfmt, now, playing.info.fps);
     if (automatic) void playing.stop(`${SWITCH_WHY} ${automatic}`);
   };
   const showCast = (c: CastInfo) => { viewers = c.viewers === 1 ? "1 viewer" : `${c.viewers} viewers`; redraw(); };

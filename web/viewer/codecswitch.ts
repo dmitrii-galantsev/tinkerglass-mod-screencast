@@ -25,13 +25,14 @@ class LowFor {
 
   constructor(private readonly offered: number, private readonly got: number) {}
 
-  observe(s: Stat, pixfmt: number, nowMs: number): boolean {
+  observe(s: Stat, pixfmt: number, nowMs: number, maxOffered = Number.POSITIVE_INFINITY): boolean {
     if (pixfmt !== PIXFMT.MJPEG || s.intervalMs <= 0) {
       this.since = null;
       return false;
     }
-    // frames the source made: those encoded and those skipped for the bitrate (the link's limit)
-    const offered = ((s.inFrames + s.dropped) * 1000) / s.intervalMs;
+    // frames the source made: those encoded and those skipped for the bitrate (the link's limit).
+    // INFO's rate caps the sum: STAT's dropped also holds this viewer's drops, already in inFrames.
+    const offered = Math.min(maxOffered, ((s.inFrames + s.dropped) * 1000) / s.intervalMs);
     const got = (s.sent * 1000) / s.intervalMs;
     // a picture that comes slowly (snow, a weak signal) is not the link's fault
     if (offered < this.offered || got >= this.got) {
@@ -52,9 +53,9 @@ export class CodecSwitch {
   }
 
   /** A STAT record of a stream of pixfmt at nowMs; true once, when the page should reconnect asking H.264. */
-  observe(s: Stat, pixfmt: number, nowMs: number): boolean {
+  observe(s: Stat, pixfmt: number, nowMs: number, maxOffered?: number): boolean {
     if (this.codec === "h264") return false;
-    if (!this.low.observe(s, pixfmt, nowMs)) return false;
+    if (!this.low.observe(s, pixfmt, nowMs, maxOffered)) return false;
     this.codec = "h264";
     return true;
   }
@@ -69,18 +70,18 @@ export class FpsFallback {
   }
 
   /** As CodecSwitch.observe; true once, when the page should reconnect asking 30 fps. */
-  observe(s: Stat, pixfmt: number, nowMs: number): boolean {
+  observe(s: Stat, pixfmt: number, nowMs: number, maxOffered?: number): boolean {
     if (this.fps !== FPS_HIGH) return false;
-    if (!this.low.observe(s, pixfmt, nowMs)) return false;
+    if (!this.low.observe(s, pixfmt, nowMs, maxOffered)) return false;
     this.fps = FPS_LOW as Fps;
     return true;
   }
 }
 
 /** The page's automatic choice for one STAT, and the words its reconnect ends with. */
-export function observeAutomatic(codec: CodecSwitch, fps: FpsFallback, prefs: { codec: "auto" | Codec; fps: Fps | null }, s: Stat, pixfmt: number, nowMs: number): string | null {
-  if (prefs.codec === "auto" && codec.observe(s, pixfmt, nowMs)) return "H.264";
-  if (prefs.fps === null && fps.observe(s, pixfmt, nowMs)) return "30 fps";
+export function observeAutomatic(codec: CodecSwitch, fps: FpsFallback, prefs: { codec: "auto" | Codec; fps: Fps | null }, s: Stat, pixfmt: number, nowMs: number, infoFps?: number): string | null {
+  if (prefs.codec === "auto" && codec.observe(s, pixfmt, nowMs, infoFps)) return "H.264";
+  if (prefs.fps === null && fps.observe(s, pixfmt, nowMs, infoFps)) return "30 fps";
   return null;
 }
 

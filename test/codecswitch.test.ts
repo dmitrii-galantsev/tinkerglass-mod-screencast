@@ -152,6 +152,21 @@ test("one low link chooses H.264 at 60, not H.264 and the 30 fps fallback togeth
   assert.deepEqual(streamRequest(prefs, { codec: codec.codec, fps: fps.fps }), { codec: "h264", pick: false, fps: 60 });
 });
 
+test("the viewer's own drops do not inflate a 30 fps picture's offered rate to 60", () => {
+  const codec = new CodecSwitch();
+  const fps = new FpsFallback();
+  const prefs = { codec: "jpeg" as const, fps: null };
+  for (let second = 1; second <= 5; second++) {
+    assert.equal(observeAutomatic(codec, fps, prefs, stat(30, 30, 0), PIXFMT.MJPEG, second * 1000, 30), null);
+  }
+  assert.equal(fps.fps, 60);
+  const high = new FpsFallback();
+  for (let second = 1; second <= 4; second++) {
+    assert.equal(observeAutomatic(codec, high, prefs, stat(30, 30, 0), PIXFMT.MJPEG, second * 1000, 60), null);
+  }
+  assert.equal(observeAutomatic(codec, high, prefs, stat(30, 30, 0), PIXFMT.MJPEG, 5000, 60), "30 fps");
+});
+
 /** an in-memory localStorage */
 function memStore() {
   const m = new Map<string, string>();
