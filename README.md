@@ -241,7 +241,12 @@ at 640x480 (4:3) or 640x360 (16:9), as baseline JPEG frames (`bridge/jpeg.c`; IN
 - **Browser**: frames are decoded with `createImageBitmap` and drawn on a canvas at the stream's size
   (`web/jpeg.ts`), which needs neither MediaSource nor WebCodecs and so works on the plain-HTTP page; the
   status line shows the frames shown a second and the Mbit/s.
-- **Cost**: the encoder runs at nice 10 beside the decoder's real-time threads.
+- **Cost**: frames are encoded on the goggles' JPEG core (VC8000EJ, through DJI's `lib_vc_encoder.so`) by
+  `screencast_jpeghw`, a helper process beside the bridge (`bridge/hwjpeg_helper.c`): DJI's HAL and
+  library never load into the bridge, and a helper that does not start or answer within
+  `hardware_timeout_ms` is stopped and the frames go to the CPU encoder (`bridge/jpeg.c`, NEON). Both run at
+  nice 10 beside the decoder's real-time threads. Measured on the goggles per 640x480 frame: hardware about
+  0.6 ms of CPU and 1.6 ms in all, CPU encoder 4 to 7 ms.
 - A hardware encoder can take the CPU encoder's place behind the same source: the ring, the rate's
   bitrate and the fan-out's frames do not depend on JPEG.
 
