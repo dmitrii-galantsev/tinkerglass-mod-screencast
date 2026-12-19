@@ -186,7 +186,7 @@ int analog_open(int scale, int fps, char *why, size_t n) {
         close_objects();
         return -1;
     }
-    snprintf(addr.sun_path, sizeof addr.sun_path, "%s", path);
+    memcpy(addr.sun_path, path, strlen(path) + 1);
     if (connect(A.sock, (struct sockaddr *)&addr, sizeof addr) < 0) {
         snprintf(why, n, "no analog picture (the Analog mod is not viewing)");
         close_objects();
