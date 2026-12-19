@@ -5,6 +5,8 @@
  * two status endpoints and the stream itself (wire records, or raw Annex B), and it registers the
  * listener in run/screencast/portal while it is bound.
  *
+ * One request writes: POST /cast/audience/pick (bridge/audience.c).
+ *
  * Every answer is fixed text, a number or the viewer asset: the only client string that is ever
  * echoed is a CORS Origin that matched the rule.
  */

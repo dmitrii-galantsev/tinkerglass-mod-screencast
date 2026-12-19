@@ -32,7 +32,8 @@
     "a TCP port on the Network link's address with no password, up to four network viewers beside one USB viewer, and a UDP discovery port that answers only on that link",
     "a read-only HTTP page and stream on the Network link's address, on the same network",
     "a web panel to watch over USB or the network and set its listener ports",
-    "reads the Analog mod's picture (run/analog/cast.sock) while a browser watches it, and encodes it as JPEG on the goggles' hardware JPEG core through a helper process of its own, or on the CPU; for a viewer that asks for H.264, a second session on the goggles' H.264 core beside DJI's liveview, in another helper process"
+    "reads the Analog mod's picture (run/analog/cast.sock) while a browser watches it, and encodes it as JPEG on the goggles' hardware JPEG core through a helper process of its own, or on the CPU; for a viewer that asks for H.264, a second session on the goggles' H.264 core beside DJI's liveview, in another helper process",
+    "reads the Analog mod's Audience tile list (run/analog/audience.status) for a browser, and on a browser's request that carries the control header sends it the tile to pick (run/analog/audience.sock), which switches the picture to that channel"
   ],
   "build": {
     "bins": {
@@ -48,6 +49,7 @@
           "bridge/http.c",
           "bridge/jpeg.c",
           "bridge/analog.c",
+          "bridge/audience.c",
           "bridge/rate.c",
           "bridge/hwenc.c"
         ],

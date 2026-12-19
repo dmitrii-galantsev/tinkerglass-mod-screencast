@@ -13,6 +13,7 @@ import { ClockSync, latencyMs } from "./latency.ts";
 import { CodecSwitch, endedForSwitch, FpsFallback, observeAutomatic, SWITCH_WHY } from "./codecswitch.ts";
 import { addControls } from "./controls.ts";
 import { loadPrefs, pageStore, savePrefs, streamRequest } from "./prefs.ts";
+import { AudienceView, pollAudience } from "./audience.ts";
 import { MsePlayer, NO_MEDIA_SOURCE, sourceKind } from "./mse.ts";
 import { keepPlaying, Watchdog, type ChipState } from "./session.ts";
 
@@ -152,7 +153,11 @@ export function main(): void {
     const automatic = observeAutomatic(codecSwitch, fpsFallback, prefs, s, pixfmt, now, playing.info.fps);
     if (automatic) void playing.stop(`${SWITCH_WHY} ${automatic}`);
   };
-  const showCast = (c: CastInfo) => { viewers = c.viewers === 1 ? "1 viewer" : `${c.viewers} viewers`; redraw(); };
+  // the Audience tiles over the picture, while the analog picture is what is shown (the bridge answers 404 when the view does not run)
+  const audience = new AudienceView(chip);
+  let picture: CastInfo["picture"] = null;
+  pollAudience(audience, () => playing !== null && picture === "analog");
+  const showCast = (c: CastInfo) => { picture = c.picture ?? null; viewers = c.viewers === 1 ? "1 viewer" : `${c.viewers} viewers`; redraw(); };
 
   let fatal = false;
   /** a picture was shown on this page: errors after that are worth a reconnect, not the card */
@@ -169,6 +174,7 @@ export function main(): void {
   const play = async (cast: HttpCast): Promise<string> => {
     current = cast;
     playing = cast;
+    audience.setPicture(cast.info.w, cast.info.h);
     codecWord = `${cast.info.pixfmt === PIXFMT.MJPEG ? "JPEG" : "H.264"} ${cast.info.fps}`;
     let shownPts: () => number | null = () => null;
     let output: { close: () => void };

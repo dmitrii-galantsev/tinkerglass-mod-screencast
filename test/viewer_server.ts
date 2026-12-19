@@ -70,6 +70,10 @@ export interface ViewerServerOptions {
   /** answer refusals instead of the stream: INFO then DONE with this text */
   refuse?: string;
   port?: number;
+  /** what GET /cast/audience answers (404 when absent), with /api/cast saying the analog picture is shown */
+  audience?: unknown;
+  /** one baseline JPEG, sent round and round as the analog picture (INFO says MJPEG) instead of the H.264 clip */
+  jpeg?: Uint8Array;
 }
 
 export interface ViewerServer {
@@ -79,6 +83,8 @@ export interface ViewerServer {
   requests: string[];
   /** every stream that was cut short by dropAfter */
   drops: number;
+  /** the POST /cast/audience/pick requests: target, and whether the control header came with it */
+  picks: { target: string; control: string | undefined }[];
   /** the frames the last stream sent */
   sent: () => number;
   close: () => Promise<void>;
@@ -100,16 +106,27 @@ export async function startViewerServer(o: ViewerServerOptions = {}): Promise<Vi
   const requests: string[] = [];
   let drops = 0;
   let sent = 0;
+  const picks: ViewerServer["picks"] = [];
   const timers = new Set<ReturnType<typeof setInterval>>();
   const server = createServer((req, res) => {
     requests.push(`${req.method} ${req.url}`);
     const url = new URL(req.url ?? "/", "http://localhost");
+    if (req.method === "POST" && url.pathname === "/cast/audience/pick" && o.audience !== undefined) {
+      picks.push({ target: req.url ?? "", control: req.headers["x-tinkerglass-control"] as string | undefined });
+      res.writeHead(204, { "Cache-Control": "no-store" }).end();
+      return;
+    }
     if (req.method !== "GET") { res.writeHead(405).end(); return; }
+    if (url.pathname === "/cast/audience") {
+      if (o.audience === undefined) res.writeHead(404, { "Cache-Control": "no-store" }).end("no audience\n");
+      else res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" }).end(JSON.stringify(o.audience));
+      return;
+    }
     if (url.pathname === "/") { res.writeHead(200, { "Content-Type": MIME[".html"], "Cache-Control": "no-store" }).end(html); return; }
     if (url.pathname === "/api/cast") {
       res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" })
         .end(JSON.stringify({
-          app: "screencast", version: "0.5.0", wire: VERSION, state: "live", source: "h264",
+          app: "screencast", version: "0.5.0", wire: VERSION, state: "live", source: o.jpeg ? "mjpeg" : "h264", ...(o.audience !== undefined ? { picture: "analog" } : {}),
           w: o.w ?? 1920, h: o.h ?? 1080, fps, viewers: 1, viewers_max: 4, usb: false,
           stream: "/cast/stream", raw: "/cast/live.h264",
         }));
@@ -131,16 +148,16 @@ export async function startViewerServer(o: ViewerServerOptions = {}): Promise<Vi
     res.writeHead(200, { "Content-Type": "application/octet-stream", "Cache-Control": "no-store",
       "X-Content-Type-Options": "nosniff", Connection: "close" });
     const write = (b: Uint8Array) => { if (!res.destroyed) res.write(b); };
-    write(record("INFO", u32(VERSION, nonce, o.w ?? 1920, o.h ?? 1080, fps, PIXFMT.H264)));
+    write(record("INFO", u32(VERSION, nonce, o.w ?? 1920, o.h ?? 1080, fps, o.jpeg ? PIXFMT.MJPEG : PIXFMT.H264)));
     if (o.refuse) { write(record("DONE", new TextEncoder().encode(o.refuse))); res.end(); return; }
     let at = 0, seq = 0, bytes = 0, min = Infinity, max = 0, keys = 0, since = 0, closed = false;
     sent = 0;
     const timer = setInterval(() => {
       if (closed) return;
-      const au = units[at++ % units.length];
+      const au = o.jpeg ?? units[at++ % units.length];
       write(record("FRAM", u64(performance.now() * 1000), u32(seq), au));
       seq++; sent++; bytes += au.length; min = Math.min(min, au.length); max = Math.max(max, au.length);
-      if (au[4] === 0x67) keys++;
+      if (o.jpeg || au[4] === 0x67) keys++;
       if (++since >= fps) {
         write(record("STAT", u64(performance.now() * 1000), u32(1000, fps, since, 0, 0, bytes, min, max, keys, 400, 800)));
         since = 0; bytes = 0; max = 0; keys = 0; min = Infinity;
@@ -173,6 +190,7 @@ export async function startViewerServer(o: ViewerServerOptions = {}): Promise<Vi
     port,
     requests,
     get drops() { return drops; },
+    picks,
     sent: () => sent,
     close: async () => {
       for (const t of timers) clearInterval(t);
