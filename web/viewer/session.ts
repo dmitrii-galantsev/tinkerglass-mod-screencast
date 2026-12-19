@@ -1,6 +1,7 @@
 // The page's reconnect loop with its dependencies passed in, so a host test can drive it against
 // the test server with a fake clock: open, play until the stream ends, wait 1 s (then up to 5 s),
-// and poll /api/cast every 2 s until the bridge has something to play.
+// and open again. After a refusal it first polls /api/cast every 2 s until the bridge has something
+// to play, at most POLL_MAX times.
 import { retrySchedule, type CastInfo, type HttpCast } from "../httpcast.ts";
 
 export type ChipState = "waiting" | "live" | "ended";
@@ -22,6 +23,9 @@ export interface SessionDeps {
 }
 
 export const POLL_MS = 2000;
+/** a page that was refused tries again after this many polls even when nothing plays yet: the bridge
+ * opens a source only for a viewer, so waiting for "live" alone could wait forever */
+export const POLL_MAX = 5;
 /** A stream that ended sooner than this was a refusal, not a session: the backoff keeps growing. */
 export const STABLE_MS = 3000;
 /** at most this many reconnects in a row skip the wait (a bridge that keeps refusing gets the backoff) */
@@ -36,11 +40,13 @@ export async function keepPlaying(d: SessionDeps): Promise<void> {
     if (!d.visible()) { await d.sleep(500); continue; }
     d.chip("waiting", attempt ? "reconnecting" : "connecting");
     let why = "";
+    let played = false;
     try {
       const cast = await d.open();
       const began = now();
       why = await d.play(cast);
-      if (now() - began >= STABLE_MS) attempt = 0;
+      played = now() - began >= STABLE_MS;
+      if (played) attempt = 0;
       d.chip("ended", why);
     } catch (e) {
       why = (e as Error).message;
@@ -55,7 +61,10 @@ export async function keepPlaying(d: SessionDeps): Promise<void> {
     const wait = retrySchedule(attempt++);
     d.chip("waiting", `again in ${Math.round(wait / 1000)} s`);
     await d.sleep(wait);
-    while (!done() && d.visible()) {
+    // a stream that played and ended (its source died, the bridge restarted it): open again, which is
+    // what starts a source; only a refusal waits for the goggles to have something
+    if (played) continue;
+    for (let polls = 0; polls < POLL_MAX && !done() && d.visible(); polls++) {
       const live = await d.state().then((s) => s.state === "live", () => false);
       if (live) break;
       d.chip("waiting", "waiting for the goggles");

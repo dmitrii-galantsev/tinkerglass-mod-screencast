@@ -10,7 +10,7 @@ import { avcC, parseBoxes } from "../web/viewer/fmp4.ts";
 import { Fragments } from "../web/viewer/fragments.ts";
 import { ClockSync, clockOffsetUs, latencyMs } from "../web/viewer/latency.ts";
 import { canPlay, cardAdvice, CUSHION_S, cushionAction, edgeAction, KEEP_BEHIND_S, LIVE_SPEED, LiveEdge, SEEK_AHEAD_S, sourceClass, takeQueued, TRIM_TO_S } from "../web/viewer/mse.ts";
-import { FIRST_PICTURE_MS, FROZEN_MS, keepPlaying, POLL_MS, Watchdog } from "../web/viewer/session.ts";
+import { FIRST_PICTURE_MS, FROZEN_MS, keepPlaying, POLL_MAX, POLL_MS, STABLE_MS, Watchdog } from "../web/viewer/session.ts";
 import { startViewerServer } from "./viewer_server.ts";
 
 /** A player whose clock, rate, seeks and trims the test drives. */
@@ -156,6 +156,44 @@ test("with nothing to play the page polls /api/cast every 2 s and goes on when i
   } finally {
     await server.close();
   }
+});
+
+test("a lone page whose stream played and ended opens again within 2 s, though the bridge is idle", async () => {
+  // the bridge opens a source only for a viewer: waiting for "live" here would wait forever
+  const opens: number[] = [];
+  const polls: number[] = [];
+  let clock = 0;
+  await keepPlaying({
+    open: async () => { opens.push(clock); return {} as never; },
+    play: async () => { clock += STABLE_MS + 5000; return "the goggles ended the cast: analog: the H.264 encoder stopped"; },
+    state: async () => { polls.push(clock); return { state: "idle" } as never; },
+    sleep: async (ms) => { clock += ms; },
+    now: () => clock,
+    visible: () => true,
+    chip: () => {},
+    stopped: () => opens.length >= 3,
+  });
+  assert.equal(polls.length, 0, "no polling after a stream that played");
+  const gaps = opens.slice(1).map((t, i) => t - opens[i] - (STABLE_MS + 5000));
+  assert.deepEqual(gaps, [1000, 1000]);
+});
+
+test("a refused page that sees nothing live opens again after POLL_MAX polls", async () => {
+  const opens: number[] = [];
+  const polls: number[] = [];
+  let clock = 0;
+  await keepPlaying({
+    open: async () => { opens.push(clock); return {} as never; },
+    play: async () => { clock += 50; return "the goggles ended the cast: nothing yet"; },
+    state: async () => { polls.push(clock); return { state: "idle" } as never; },
+    sleep: async (ms) => { clock += ms; },
+    now: () => clock,
+    visible: () => true,
+    chip: () => {},
+    stopped: () => opens.length >= 2,
+  });
+  assert.equal(polls.length, POLL_MAX);
+  assert.equal(opens[1] - opens[0], 50 + 1000 + POLL_MAX * POLL_MS);
 });
 
 test("a stream that is refused at once keeps the backoff growing", async () => {
