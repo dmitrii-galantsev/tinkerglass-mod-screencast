@@ -193,7 +193,9 @@ static void link_tests(void) {
         fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
         if (connect(fd, (struct sockaddr *)&a, sizeof a) < 0) { close(fd); fd = -1; usleep(10000); }
     }
-    assert(fd >= 0 && access(tmp_path(TG_FILE_APP_READY), F_OK) == 0);
+    assert(fd >= 0);
+    for (int i = 0; i < 300 && access(tmp_path(TG_FILE_APP_READY), F_OK) != 0; i++) usleep(10000);
+    assert(access(tmp_path(TG_FILE_APP_READY), F_OK) == 0);
     g_pc = fd;
     atomic_store(&g_stop, 0);
     g_end[0] = 0;
