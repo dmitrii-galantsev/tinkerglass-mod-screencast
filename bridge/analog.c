@@ -156,7 +156,13 @@ static void *analog_thread(void *unused) {
             atomic_fetch_add_explicit(&A.dropped, 1, memory_order_relaxed);
             continue;
         }
-        if (!pace_take(&A.paced_us, s->pts_us, A.fps)) continue;
+        /* pts_us is plain shared memory: read it between seq checks and keep that validated copy. */
+        const uint64_t pts_us = s->pts_us;
+        if (atomic_load_explicit(&s->seq, memory_order_acquire) != seq) {
+            atomic_fetch_add_explicit(&A.dropped, 1, memory_order_relaxed);
+            continue;
+        }
+        if (!pace_take(&A.paced_us, pts_us, A.fps)) continue;
         const int independent = A.encoder->independent;
         if (!independent) rate_link(&A.rate, now_us());
         if (independent && !rate_admit(&A.rate, now_us())) {
@@ -196,7 +202,7 @@ static void *analog_thread(void *unused) {
             continue;
         }
         memcpy(f->data, A.enc, (size_t)n);
-        f->pts_us = s->pts_us;
+        f->pts_us = pts_us;
         f->key = key;
         f->w = w;
         f->h = h;
