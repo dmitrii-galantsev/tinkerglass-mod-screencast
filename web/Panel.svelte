@@ -1,6 +1,6 @@
 <script lang="ts">
-  // Screen Cast panel: the goggles' liveview or the drone's camera on this page, over the USB video
-  // interface. The bridge is started through the control link; no ADB involved.
+  // Screen Cast panel: the goggles' liveview or the drone's camera on this page, over a link
+  // stream. The bridge is started through the control link, then the panel opens its stream.
   import { onDestroy, onMount } from "svelte";
   import type { PanelClient } from "#tg/panel";
   import Listeners from "./Listeners.svelte";
@@ -109,7 +109,6 @@
 <div class="stack tight">
   <p class="small muted">
     {#if format === "h264"}The goggles' own H.264 liveview: the drone's video with the OSD, as the phone app gets it.{:else}The drone's own camera picture, without OSD or menus, as raw frames (USB 2.0 carries 720×540 at about 28 fps or the full 1440×1080 at about 10).{/if}
-    Uses the USB video interface, so PC Display can't run meanwhile.
   </p>
   {#if !cast}
     <div class="row small">
