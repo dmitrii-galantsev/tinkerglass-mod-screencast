@@ -94,13 +94,13 @@ test("no stream is opened when the launch fails", async () => {
   } finally { delete seam.stream; }
 });
 
-test("without a seam the stream goes on the launching link", async () => {
+test("without a seam the stream goes on the launching link, to the instance it launched", async () => {
   const opened: string[] = [];
   const iface = () => replayStream(accessUnits(stream), { fps: 60 });
-  const link = { launch: async () => ({ pid: 1 }), openStream: async (service: string) => { opened.push(`link ${service}`); return iface(); } } as unknown as CastOptions["link"];
+  const link = { launch: async () => ({ pid: 41 }), openStream: async (service: string, pid?: number) => { opened.push(`link ${service} ${pid}`); return iface(); } } as unknown as CastOptions["link"];
   const cast = await startCast({ ...opts(new Health(false)), link });
   await cast.stop();
-  assert.deepEqual(opened, ["link screencast"]);
+  assert.deepEqual(opened, ["link screencast 41"]);
 });
 
 test("a link failure after the first frame is a failed cast, a stop is not", async () => {
@@ -237,6 +237,46 @@ test("a start given up while the launch is pending ends at once and opens no str
     reply?.({ pid: 1 });
     delete seam.stream;
   }
+});
+
+test("a start given up while the stream is opening ends at once, and closes the stream that arrives later", async () => {
+  const ctl = new AbortController();
+  const iface = replayStream(accessUnits(stream));
+  let closed = false, resolveStream!: (s: unknown) => void;
+  const link = {
+    launch: async () => ({ pid: 41 }),
+    openStream: () => new Promise((ok) => { resolveStream = ok; }),
+  } as unknown as CastOptions["link"];
+  try {
+    const starting = startCast({ ...opts(new Health(false)), link, signal: ctl.signal });
+    await sleep(20);
+    const t0 = performance.now();
+    ctl.abort();
+    const outcome = await Promise.race([starting.then(() => "started", (e: Error) => e.message), sleep(500).then(() => "still waiting")]);
+    assert.match(outcome, /cancelled/);
+    assert.ok(performance.now() - t0 < 200, `${performance.now() - t0} ms`);
+    resolveStream({ ...iface, close: async () => { closed = true; await iface.close(); } });
+    await sleep(50);
+    assert.equal(closed, true, "the stream that opened after the cancel is closed");
+  } finally { delete seam.stream; }
+});
+
+test("a stream that opens just before the cancel is closed without waiting for its close", async () => {
+  const ctl = new AbortController();
+  const iface = replayStream(accessUnits(stream));
+  let closed = false, resolveStream!: (s: unknown) => void;
+  const link = {
+    launch: async () => ({ pid: 41 }),
+    openStream: () => new Promise((ok) => { resolveStream = ok; }),
+  } as unknown as CastOptions["link"];
+  const starting = startCast({ ...opts(new Health(false)), link, signal: ctl.signal });
+  await sleep(20);
+  // the stream wins the race, the cancel comes before the start looks again; its close never answers
+  resolveStream({ ...iface, close: () => { closed = true; return new Promise<void>(() => {}); } });
+  ctl.abort();
+  const outcome = await Promise.race([starting.then(() => "started", (e: Error) => e.message), sleep(500).then(() => "still waiting")]);
+  assert.match(outcome, /cancelled/);
+  assert.equal(closed, true);
 });
 
 test("a network start given up while waiting for the bridge ends at once and closes the connection", async () => {

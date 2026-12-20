@@ -74,16 +74,22 @@ function cancelledBy(signal?: AbortSignal): Promise<string> {
 }
 
 /** The stream over the link: the bridge is launched, then its stream opened. A cancel does not wait
- *  for a launch already sent: that bridge, never opened, exits after FIRST_CLIENT_S. */
+ *  for a launch already sent (that bridge, never opened, exits after FIRST_CLIENT_S) or for a
+ *  stream being opened (it is closed when it arrives). */
 async function linkStream(link: ControlLink, o: CastOptions, cancelled: Promise<string>): Promise<Pipe> {
   if (o.signal?.aborted) throw new Error(CANCELLED);
   const pid = await Promise.race([launch(link), cancelled]);
   if (typeof pid === "string" || o.signal?.aborted) throw new Error(CANCELLED);
   o.onLog?.(`bridge started (pid ${pid})`);
   const fake = seam.stream && (!seam.link || seam.link === link) ? seam.stream : null;
-  const stream = await (fake ?? (() => link.openStream(SERVICE)))();
+  const opening = (fake ?? (() => link.openStream(SERVICE, pid)))();
+  const stream = await Promise.race([opening, cancelled]);
+  if (typeof stream === "string") {
+    void opening.then((s) => s.close().catch(() => {}), () => {});
+    throw new Error(CANCELLED);
+  }
   if (o.signal?.aborted) {
-    await stream.close().catch(() => {});
+    void stream.close().catch(() => {});     // not awaited: its StreamClose may wait the link's reply timeout
     throw new Error(CANCELLED);
   }
   return stream;
@@ -113,7 +119,7 @@ export async function startCast(o: CastOptions): Promise<Cast> {
   const startFailed = (e: unknown) => { o.health.end(e instanceof Error ? e.message : String(e)); return e; };
   const video = o.pipe ?? await linkStream(o.link!, o, cancelled).catch((e) => { throw startFailed(e); });
   if (o.signal?.aborted) {
-    await video.close().catch(() => {});
+    void video.close().catch(() => {});      // closed, but not waited for (as in linkStream)
     throw startFailed(new Error(CANCELLED));
   }
   const h = o.health;

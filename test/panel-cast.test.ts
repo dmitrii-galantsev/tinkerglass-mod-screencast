@@ -13,23 +13,23 @@ function options(): CastOptions {
   const video = replayStream(accessUnits(stream), { fps: 60 });
   return {
     client: { stream: { open: async () => {}, send: video.send, recv: video.recv, close: video.close },
-      launch: async () => {} },
+      launch: async () => ({ pid: 1 }) },
     health: new Health(false), want: { format: "h264" }, onFrame: () => {},
   };
 }
 
-test("panel cast launches the bridge, then opens its stream and closes it after streaming", async () => {
+test("panel cast launches the bridge, then opens the stream of the instance it launched and closes it after streaming", async () => {
   const o = options();
   const calls: string[] = [];
   const video = o.client.stream;
   o.client = {
-    stream: { ...video, open: async () => { calls.push("open"); }, close: async () => { calls.push("close"); await video.close(); } },
-    launch: async (index) => { calls.push(`launch:${index}`); },
+    stream: { ...video, open: async (opts) => { calls.push(`open:${opts?.pid}`); }, close: async () => { calls.push("close"); await video.close(); } },
+    launch: async (index) => { calls.push(`launch:${index}`); return { pid: 41 }; },
   };
   const cast = await startCast(o);
   assert.equal(cast.info.pixfmt, 1);
   await cast.stop();
-  assert.deepEqual(calls, ["launch:0", "open", "close"]);
+  assert.deepEqual(calls, ["launch:0", "open:41", "close"]);
 });
 
 test("panel cast opens no stream when the launch fails", async () => {
@@ -53,7 +53,7 @@ test("panel cast cancels a pending launch and opens no stream", async () => {
   o.signal = controller.signal;
   o.client = {
     stream: { ...video, open: async () => { calls.push("open"); } },
-    launch: async () => { calls.push("launch"); controller.abort(); await new Promise<void>(() => {}); },
+    launch: async () => { calls.push("launch"); controller.abort(); return new Promise<{ pid: number }>(() => {}); },
   };
   await assert.rejects(startCast(o), /cancelled/);
   assert.deepEqual(calls, ["launch"]);
@@ -66,7 +66,7 @@ test("panel cast cancelled while the stream opens reports a failed close too", a
   o.signal = controller.signal;
   o.client = {
     stream: { ...o.client.stream, open: async () => { controller.abort(); }, close: async () => { throw new Error("close failed"); } },
-    launch: async () => {},
+    launch: async () => ({ pid: 1 }),
   };
   await assert.rejects(startCast(o), /cancelled.*close failed/);
   assert.equal(o.health.snapshot().state, "ended");

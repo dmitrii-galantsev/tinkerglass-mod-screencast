@@ -70,10 +70,9 @@ export async function startCast(o: CastOptions): Promise<Cast> {
   let opened = false;
   try {
     if (o.signal?.aborted) throw new Error(CANCELLED);
-    const launching = o.client.launch(0);
-    if (await Promise.race([launching.then(() => ""), cancelled]) === CANCELLED || o.signal?.aborted)
-      throw new Error(CANCELLED);
-    await video.open();
+    const launched = await Promise.race([o.client.launch(0), cancelled]);
+    if (typeof launched === "string" || o.signal?.aborted) throw new Error(CANCELLED);
+    await video.open({ pid: launched.pid });   // only the instance just launched answers
     opened = true;
     if (o.signal?.aborted) throw new Error(CANCELLED);
   } catch (error) {
