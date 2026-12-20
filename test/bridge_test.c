@@ -177,7 +177,7 @@ static int link_wait(pthread_t t) {
 /* the link: the PC that opens run/screencast/stream.sock is served, and the ready marker goes with
  * the bridge; without the marker the stream is not offered at all, not for FIRST_CLIENT_S */
 static void link_tests(void) {
-    char dir[] = "/tmp/screencast-link-XXXXXX", run[320];
+    char dir[] = "/tmp/screencast-link-XXXXXX", run[320], ready[320];
     struct sockaddr_un a = { .sun_family = AF_UNIX };
     const char *sock = a.sun_path;
     assert(mkdtemp(dir));
@@ -186,7 +186,14 @@ static void link_tests(void) {
     setenv("TG_RUN_ROOT", dir, 1);
     setenv("TG_RUN_DIR", run, 1);
     assert(tg_stream_path("screencast", a.sun_path, sizeof a.sun_path) == 0);
+    snprintf(ready, sizeof ready, "%s", tmp_path(TG_FILE_APP_READY));   /* tmp_path's buffer is the bridge's too */
 
+    /* the link thread serves a PC as soon as it connects: the session state must be fresh by then */
+    atomic_store(&g_stop, 0);
+    g_end[0] = 0;
+    g_rx_n = 0;
+    g_broken = 0;
+    g_restarts = 0;
     pthread_t t = link_start();
     int fd = -1;
     for (int i = 0; i < 300 && fd < 0; i++) {
@@ -194,22 +201,17 @@ static void link_tests(void) {
         if (connect(fd, (struct sockaddr *)&a, sizeof a) < 0) { close(fd); fd = -1; usleep(10000); }
     }
     assert(fd >= 0);
-    for (int i = 0; i < 300 && access(tmp_path(TG_FILE_APP_READY), F_OK) != 0; i++) usleep(10000);
-    assert(access(tmp_path(TG_FILE_APP_READY), F_OK) == 0);
-    g_pc = fd;
-    atomic_store(&g_stop, 0);
-    g_end[0] = 0;
-    g_rx_n = 0;
-    g_broken = 0;
-    g_restarts = 0;
+    for (int i = 0; i < 300 && access(ready, F_OK) != 0; i++) usleep(10000);
+    assert(access(ready, F_OK) == 0);
+    g_pc = fd;   /* session() reads the PC's HELO before it writes anything */
     int frames;
     helo(4242, SCREENCAST_PIXFMT_H264, 0, 0);
     assert(!strcmp(until_done(4242, &frames), "the PC quit") && frames >= 3);
     close(g_pc);
-    assert(link_wait(t) == 0 && access(tmp_path(TG_FILE_APP_READY), F_OK) < 0);
+    assert(link_wait(t) == 0 && access(ready, F_OK) < 0);
 
-    char blocker[320];
-    snprintf(blocker, sizeof blocker, "%s.tmp", tmp_path(TG_FILE_APP_READY));
+    char blocker[330];
+    snprintf(blocker, sizeof blocker, "%s.tmp", ready);
     assert(mkdir(blocker, 0755) == 0);
     unlink(sock);
     t = link_start();
@@ -219,8 +221,8 @@ static void link_tests(void) {
     close(fd);
     rmdir(blocker);
     unlink(sock);
-    rmdir(run);
-    rmdir(dir);
+    status_remove();   /* the session's home status, written in TG_RUN_DIR */
+    assert(rmdir(run) == 0 && rmdir(dir) == 0);
     unsetenv("TG_RUN_ROOT");
     unsetenv("TG_RUN_DIR");
 }

@@ -749,7 +749,7 @@ static int serve_link(void) {
     status_put(TG_TONE_BLUE, "USB", "Waiting for a PC", "On", 0, "");
     vlog("waiting for a PC (%d s)", FIRST_CLIENT_S);
     uint64_t deadline = now_us() + FIRST_CLIENT_S * 1000000ull;
-    do g_cfd = tg_stream_accept(sls, 200); while (g_cfd < 0 && errno == ETIMEDOUT && !g_exit && now_us() < deadline);
+    do g_cfd = tg_stream_accept(sls, 200); while (g_cfd < 0 && (errno == ETIMEDOUT || errno == EINTR) && !g_exit && now_us() < deadline);
     close(sls);
     if (g_cfd >= 0) {
         session();
