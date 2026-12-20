@@ -156,9 +156,12 @@ static void *analog_thread(void *unused) {
             atomic_fetch_add_explicit(&A.dropped, 1, memory_order_relaxed);
             continue;
         }
-        /* pts_us is plain shared memory: read it between seq checks and keep that validated copy. */
+        /* pts_us is plain shared memory: read it between seq checks and keep that validated copy. An
+         * acquire load does not hold back the reads before it; the fence does, so on ARM64 a read the
+         * writer overlapped is caught by the next check (Analog's Audience ring reads the same way). */
         const uint64_t pts_us = s->pts_us;
-        if (atomic_load_explicit(&s->seq, memory_order_acquire) != seq) {
+        atomic_thread_fence(memory_order_acquire);
+        if (atomic_load_explicit(&s->seq, memory_order_relaxed) != seq) {
             atomic_fetch_add_explicit(&A.dropped, 1, memory_order_relaxed);
             continue;
         }
@@ -181,7 +184,8 @@ static void *analog_thread(void *unused) {
         int key = 0;
         long n = A.encoder->encode(nv12, nv12 + (size_t)stride * h, stride, w, h, &A.rate, take_want_key(independent),
                                    A.enc, A.enc_cap, &key);
-        if (atomic_load_explicit(&s->seq, memory_order_acquire) != seq) {
+        atomic_thread_fence(memory_order_acquire);
+        if (atomic_load_explicit(&s->seq, memory_order_relaxed) != seq) {
             atomic_fetch_add_explicit(&A.dropped, 1, memory_order_relaxed);
             continue;
         }
