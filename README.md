@@ -31,7 +31,8 @@ Or the Screen Cast panel in the web app (format "H.264 liveview", the default; "
 is shown with a canvas conversion of the NV12 frames). The liveview decodes with WebCodecs, so
 it needs a browser that has them, e.g. Chrome or Edge, and says so when it does not. Both start
 the bridge through the control link and read its link stream, so the mods must be running (over
-a USB link interface in the tinkerglass USB mode, or over ADB). On the goggles, More → tinkerglass → Mods → Screen Cast
+a USB link interface in the tinkerglass USB mode, or over ADB; `tg screencast` takes the second
+interface when it is free, leaving the first to the web app). On the goggles, More → tinkerglass → Mods → Screen Cast
 opens its page; OK on its **Screen Cast** switch starts the bridge too: a PC then has 30 s to connect.
 
 `--tcp` listens on 127.0.0.1 only, but every program and every user account on this computer
