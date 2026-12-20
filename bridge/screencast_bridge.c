@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 /*
- * screencast_bridge — goggles side of Screen Cast: the drone's video to PCs over USB or the network,
+ * screencast_bridge: goggles side of Screen Cast: the drone's video to PCs over USB or the network,
  * several viewers at once from one source subscription (fanout.c).
  *
  *   dji_media_server ── liveview channel (MDC, H.264) ──► liveview.c ──┐

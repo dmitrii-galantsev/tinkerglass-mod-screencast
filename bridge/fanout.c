@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 /*
- * fanout.c — one source subscription, one ring, a cursor per viewer (see fanout.h).
+ * fanout.c: one source subscription, one ring, a cursor per viewer (see fanout.h).
  *
  * Everything shared sits behind g_mu. The source states are CLOSED, OPENING (a first viewer is
  * opening the source; frames may already arrive), OPEN and CLOSING; opening and closing call into
