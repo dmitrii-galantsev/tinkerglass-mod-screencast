@@ -47,7 +47,10 @@
     }
   },
   "assets": [
-    "assets/icon.rgba"
+    "assets/icon.rgba",
+    "LICENSE",
+    "NOTICE",
+    "THIRD-PARTY-NOTICES"
   ],
   "menu": [
     {
