@@ -60,14 +60,39 @@ test("panel cast cancels a pending launch and opens no stream", async () => {
   assert.equal(o.health.snapshot().state, "ended");
 });
 
-test("panel cast cancelled while the stream opens reports a failed close too", async () => {
+test("panel cast cancelled as the stream opens ends without waiting for that stream's close", async () => {
   const o = options();
   const controller = new AbortController();
+  let closing = false;
   o.signal = controller.signal;
   o.client = {
-    stream: { ...o.client.stream, open: async () => { controller.abort(); }, close: async () => { throw new Error("close failed"); } },
+    stream: { ...o.client.stream, open: async () => { controller.abort(); },
+      close: () => { closing = true; return Promise.reject(new Error("close failed")); } },
     launch: async () => ({ pid: 1 }),
   };
-  await assert.rejects(startCast(o), /cancelled.*close failed/);
+  await assert.rejects(startCast(o), (e: Error) => /cancelled/.test(e.message) && !/close failed/.test(e.message));
   assert.equal(o.health.snapshot().state, "ended");
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(closing, true, "the stream that opened is closed");
+});
+
+test("panel cast given up while the stream opens ends at once, and closes the stream that opens later", async () => {
+  const o = options();
+  const controller = new AbortController();
+  let closed = false, finishOpen!: () => void;
+  o.signal = controller.signal;
+  o.client = {
+    stream: { ...o.client.stream, open: () => new Promise<void>((ok) => { finishOpen = ok; }), close: async () => { closed = true; } },
+    launch: async () => ({ pid: 1 }),
+  };
+  const starting = startCast(o);
+  await new Promise((r) => setTimeout(r, 10));
+  controller.abort();
+  const outcome = await Promise.race([starting.then(() => "started", (e: Error) => e.message),
+    new Promise((r) => setTimeout(() => r("still waiting"), 500))]);
+  assert.match(String(outcome), /cancelled/);
+  assert.equal(o.health.snapshot().state, "ended");
+  finishOpen();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(closed, true, "the stream that opened after the cancel is closed");
 });

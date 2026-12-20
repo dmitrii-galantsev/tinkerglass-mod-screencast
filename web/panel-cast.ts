@@ -65,14 +65,19 @@ export async function startCast(o: CastOptions): Promise<Cast> {
   const cancelled = cancelledBy(o.signal);
   const startFailed = (e: unknown) => { o.health.end(e instanceof Error ? e.message : String(e)); return e; };
   // the bridge first (it listens for the stream once it answers), then its stream; a cancel does
-  // not wait for a launch already sent: that bridge, never opened, exits after its first-client time
+  // not wait for a launch already sent (that bridge, never opened, exits after its first-client
+  // time) or for a stream being opened (it is closed when it arrives)
   const video = o.client.stream;
   let opened = false;
   try {
     if (o.signal?.aborted) throw new Error(CANCELLED);
     const launched = await Promise.race([o.client.launch(0), cancelled]);
     if (typeof launched === "string" || o.signal?.aborted) throw new Error(CANCELLED);
-    await video.open({ pid: launched.pid });   // only the instance just launched answers
+    const opening = video.open({ pid: launched.pid });   // only the instance just launched answers
+    if (await Promise.race([opening.then(() => ""), cancelled]) === CANCELLED) {
+      void opening.then(() => video.close().catch(() => {}), () => {});
+      throw new Error(CANCELLED);
+    }
     opened = true;
     if (o.signal?.aborted) throw new Error(CANCELLED);
   } catch (error) {
