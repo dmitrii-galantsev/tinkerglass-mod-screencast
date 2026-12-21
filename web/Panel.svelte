@@ -1,7 +1,4 @@
 <script lang="ts">
-  // Screen Cast panel: watch the goggles' liveview (H.264) or the drone's camera (raw NV12) over the
-  // USB video interface, watch or serve over the network through the Network mod's link, and set the
-  // network listener ports. The bridge is launched through the panel host; no ADB involved.
   import { onDestroy, onMount } from "svelte";
   import type { PanelClient, PanelStatus } from "#tg/panel";
   import CastHealth from "./CastHealth.svelte";
@@ -28,7 +25,6 @@
   let starting = $state(false);
   let note = $state("");
   let error = $state("");
-  let switching = $state(false);
   let networkBusy = $state(false);
   let canvas: HTMLCanvasElement | undefined = $state();
   const health = new Health(true);
@@ -43,7 +39,6 @@
   let pending: AbortController | null = null;
   let decoding = false;
 
-  const usbStock = $derived(!!status?.usb?.enabled && !status.usb.active);
   const httpPortValue = $derived(portValue(client.manifest.config?.http_port?.default) ?? "47802");
 
   function refresh() { snap = health.snapshot(); }
@@ -122,17 +117,6 @@
 
   const stopNv12 = () => cast?.stop("stopped");
 
-  async function switchUsb() {
-    switching = true;
-    error = "";
-    try {
-      await client.switchUsb();
-      note = "Switched to the tinkerglass USB mode.";
-      await readStatus();
-    } catch (e) { error = e instanceof Error ? e.message : String(e); }
-    finally { switching = false; }
-  }
-
   async function serveNetwork() {
     networkBusy = true;
     error = "";
@@ -172,14 +156,11 @@
   <div class="stack tight">
     {#if error}<p class="small err" role="alert">{error}</p>{/if}
     {#if !status}
-      {#if !error}<p role="status">Checking USB…</p>{/if}
+      {#if !error}<p role="status">Checking the link…</p>{/if}
     {:else if !status.running}
       <p class="small muted">Start the mods to watch Screen Cast.</p>
-    {:else if !status.usb?.active}
-      <p class="small muted">Video needs tinkerglass USB mode. Switch USB for PC apps or open the goggle GUI over Wi-Fi.</p>
     {:else}
       <CastView {client} transport={{ kind: "usb" }} />
-      <p class="small muted">Stop PC Display before using USB video.</p>
     {/if}
   </div>
 {:else}
@@ -187,21 +168,17 @@
   <header class="stack tight">
     <span class="eyebrow">Screen Cast</span>
     <h3>Watch the cast</h3>
-    <p class="small muted">USB uses the tinkerglass USB video interface; over the network the Network switch starts the link, then watch the page or stream here.</p>
+    <p class="small muted">Watch over the tinkerglass link (USB or ADB), or switch on Network and watch over Wi-Fi.</p>
   </header>
 
   {#if error}<p class="small err" role="alert">{error}</p>{/if}
   {#if note}<p class="small muted">{note}</p>{/if}
 
-  {#if usbStock}
-    <div class="note warn small">
-      <strong>The goggles are in DJI's USB mode.</strong>
-      <span>Screen Cast needs the tinkerglass USB mode (a power-on start enters it by itself).</span>
-      <div><button class="primary" onclick={switchUsb} disabled={switching}>{switching ? "Switching…" : "Switch USB for PC apps"}</button></div>
-    </div>
+  {#if status && !status.running}
+    <p class="small muted">Start the mods to watch Screen Cast.</p>
   {:else}
     <section class="stack tight" aria-labelledby="screencast-usb">
-      <h4 id="screencast-usb">USB</h4>
+      <h4 id="screencast-usb">USB or ADB</h4>
       <div class="row small">
         {#if format !== "h264"}
           <label>Size
@@ -226,7 +203,6 @@
       </div>
       <p class="small muted">
         {#if format === "h264"}The goggles' own H.264 liveview: the drone's video with the OSD, as the phone app gets it.{:else}The drone's own camera picture, without OSD or menus, as raw frames (USB 2.0 carries 720×540 at about 28 fps or the full 1440×1080 at about 10).{/if}
-        Uses the USB video interface, so PC Display can't run meanwhile.
       </p>
       {#if format === "h264"}
         {#if applied}

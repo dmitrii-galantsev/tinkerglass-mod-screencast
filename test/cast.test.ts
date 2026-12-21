@@ -6,7 +6,7 @@ import type { PanelClient } from "#tg/panel";
 import { startCast, type Cast, type Pipe } from "../web/cast.ts";
 import { Health } from "../web/health.ts";
 import { startPanelCast } from "../web/panel-cast.ts";
-import { accessUnits, replayInterface } from "../web/replay.ts";
+import { accessUnits, replayStream } from "../web/replay.ts";
 import { hello, PIXFMT, type Want } from "../web/wire.ts";
 
 const nal = (...b: number[]) => [0, 0, 0, 1, ...b];
@@ -31,7 +31,7 @@ test("access units of a recording keep SPS/PPS with their IDR slice", () => {
 });
 
 test("a session starts at the first frame, learns the clock and reports live", async () => {
-  const pipe = replayInterface(accessUnits(stream), { fps: 60, deviceOffsetUs: 7_000_000 });
+  const pipe = replayStream(accessUnits(stream), { fps: 60, deviceOffsetUs: 7_000_000 });
   let cast: Cast | undefined;
   try {
     const health = new Health(false);
@@ -53,7 +53,7 @@ test("a session starts at the first frame, learns the clock and reports live", a
 });
 
 test("a second stop waits for the shutdown already under way", async () => {
-  const iface = replayInterface(accessUnits(stream), { fps: 60 });
+  const iface = replayStream(accessUnits(stream), { fps: 60 });
   const slow: Pipe = { send: iface.send, recv: iface.recv, close: async () => { await sleep(300); await iface.close(); } };
   let cast: Cast | undefined;
   try {
@@ -69,37 +69,37 @@ test("a second stop waits for the shutdown already under way", async () => {
 });
 
 test("a refusing bridge fails the start with its reason", async () => {
-  await assert.rejects(startCast(opts(replayInterface(accessUnits(stream), { refuse: "liveview: cannot load libmdcclient.so" }), new Health(false))),
+  await assert.rejects(startCast(opts(replayStream(accessUnits(stream), { refuse: "liveview: cannot load libmdcclient.so" }), new Health(false))),
     /the goggles ended the cast: liveview: cannot load libmdcclient\.so/);
-  await assert.rejects(startCast(opts(replayInterface(accessUnits(stream), { refuse: "the USB video interface is in use by pcdisplay (pid 9): close it first" }), new Health(false))),
+  await assert.rejects(startCast(opts(replayStream(accessUnits(stream), { refuse: "the USB video interface is in use by pcdisplay (pid 9): close it first" }), new Health(false))),
     /in use by pcdisplay/);
 });
 
 test("a drone source that announces NV12 and then refuses fails the start", async () => {
-  await assert.rejects(startCast(opts(replayInterface(accessUnits(stream), { pixfmt: PIXFMT.NV12, refuse: "drone: no video channel" }), new Health(false), { format: "nv12" })),
+  await assert.rejects(startCast(opts(replayStream(accessUnits(stream), { pixfmt: PIXFMT.NV12, refuse: "drone: no video channel" }), new Health(false), { format: "nv12" })),
     /the goggles ended the cast: drone: no video channel/);
 });
 
 test("the demo's liveview recording refuses the drone source instead of showing nothing", async () => {
-  await assert.rejects(startCast(opts(replayInterface(accessUnits(stream), { fps: 60 }), new Health(false), { format: "nv12" })),
+  await assert.rejects(startCast(opts(replayStream(accessUnits(stream), { fps: 60 }), new Health(false), { format: "nv12" })),
     /the drone source needs goggles/);
 });
 
 test("a USB failure after the first frame is a failed cast, a stop is not", async () => {
-  const iface = replayInterface(accessUnits(stream), { fps: 60 });
+  const iface = replayStream(accessUnits(stream), { fps: 60 });
   let broken = false;
   const pipe: Pipe = { send: iface.send, recv: async () => { if (broken) throw new Error("LIBUSB_ERROR_NO_DEVICE"); return iface.recv(); }, close: iface.close };
   const cast = await startCast(opts(pipe, new Health(false)));
   broken = true;
   assert.match(await cast.ended, /^USB: LIBUSB_ERROR_NO_DEVICE/);
   assert.equal(cast.failed(), true);
-  const ok = await startCast(opts(replayInterface(accessUnits(stream), { fps: 60 }), new Health(false)));
+  const ok = await startCast(opts(replayStream(accessUnits(stream), { fps: 60 }), new Health(false)));
   await ok.stop("stopped here");
   assert.equal(ok.failed(), false);
 });
 
 test("a replay held up by a paused timer resumes at a key frame instead of queuing every missed frame", async () => {
-  const iface = replayInterface(accessUnits(stream), { fps: 60 });
+  const iface = replayStream(accessUnits(stream), { fps: 60 });
   await iface.send(hello(1, { format: "h264" }));
   await iface.recv();                                  // INFO
   const until = performance.now() + 1500;
@@ -117,7 +117,7 @@ test("a replay held up by a paused timer resumes at a key frame instead of queui
 });
 
 test("a bridge that goes silent after the start fails the cast and gives the interface back", async () => {
-  const iface = replayInterface(accessUnits(stream), { fps: 60 });
+  const iface = replayStream(accessUnits(stream), { fps: 60 });
   let silent = false, closed = false;
   const pipe: Pipe = {
     send: iface.send,
@@ -132,7 +132,7 @@ test("a bridge that goes silent after the start fails the cast and gives the int
 });
 
 test("a failed USB write after the start fails the cast", async () => {
-  const iface = replayInterface(accessUnits(stream), { fps: 60 });
+  const iface = replayStream(accessUnits(stream), { fps: 60 });
   let broken = false;
   const pipe: Pipe = { send: async (b) => { if (broken) throw new Error("LIBUSB_ERROR_PIPE"); return iface.send(b); }, recv: iface.recv, close: iface.close };
   const cast = await startCast(opts(pipe, new Health(false)));
@@ -142,7 +142,7 @@ test("a failed USB write after the start fails the cast", async () => {
 });
 
 test("a start given up while waiting for the bridge ends at once and gives the interface back", async () => {
-  const iface = replayInterface(accessUnits(stream));
+  const iface = replayStream(accessUnits(stream));
   const ctl = new AbortController();
   let closed = false;
   const pipe: Pipe = { send: iface.send, recv: () => new Promise<Uint8Array>(() => {}), close: async () => { closed = true; await iface.close(); } };
@@ -166,25 +166,26 @@ test("a start given up before it began writes nothing and closes the pipe", asyn
 });
 
 function fakeClient(opts: {
-  video?: () => Pipe;
-  launch?: (index: number, args?: string[], options?: { replace?: boolean }) => Promise<{ alreadyRunning: boolean }>;
+  stream?: () => Pipe;
+  launch?: (index: number, args?: string[], options?: { replace?: boolean }) => Promise<{ pid: number; alreadyRunning: boolean }>;
   writeRunFile?: (name: string, bytes: Uint8Array) => Promise<void>;
   readFile?: (path: string) => Promise<Uint8Array>;
 }) {
   const launches: { index: number; args: string[]; replace?: boolean }[] = [];
   const written: { name: string; text: string }[] = [];
-  let opened = 0, closed = 0;
-  let video: Pipe | null = null;
+  const pids: (number | undefined)[] = [];
+  let closed = 0;
+  let link: Pipe | null = null;
   const client = {
-    video: {
-      open: async () => { opened++; video = (opts.video ?? (() => replayInterface(accessUnits(stream), { fps: 60 })))(); },
-      send: async (b: Uint8Array) => video!.send(b),
-      recv: async () => video!.recv(),
-      close: async () => { closed++; await video?.close(); video = null; },
+    stream: {
+      open: async (o: { pid?: number } = {}) => { pids.push(o.pid); link = (opts.stream ?? (() => replayStream(accessUnits(stream), { fps: 60 })))(); },
+      send: async (b: Uint8Array) => link!.send(b),
+      recv: async () => link!.recv(),
+      close: async () => { closed++; await link?.close(); link = null; },
     },
     launch: async (index: number, args: string[] = [], o?: { replace?: boolean }) => {
       launches.push({ index, args, replace: o?.replace });
-      return opts.launch ? opts.launch(index, args, o) : { alreadyRunning: false };
+      return opts.launch ? opts.launch(index, args, o) : { pid: 42, alreadyRunning: false };
     },
     writeRunFile: async (name: string, bytes: Uint8Array) => {
       written.push({ name, text: new TextDecoder().decode(bytes) });
@@ -192,13 +193,13 @@ function fakeClient(opts: {
     },
     readFile: (path: string) => opts.readFile ? opts.readFile(path) : Promise.reject(new Error("no file")),
   } as unknown as PanelClient;
-  return { client, launches, written, opened: () => opened, closed: () => closed };
+  return { client, launches, written, pids, closed: () => closed };
 }
 
-test("the panel starts the bridge without replacing a running one and asks it for USB through a request file", async () => {
+test("the panel starts the bridge without replacing a running one and asks it for its link stream through a request file", async () => {
   const launches: { index: number; args: string[]; replace?: boolean }[] = [];
   const f = fakeClient({
-    launch: async (index, args = [], o) => { launches.push({ index, args, replace: o?.replace }); return { alreadyRunning: true }; },
+    launch: async (index, args = [], o) => { launches.push({ index, args, replace: o?.replace }); return { pid: 7, alreadyRunning: true }; },
   });
   const lines: string[] = [];
   const cast = await startPanelCast({
@@ -211,6 +212,7 @@ test("the panel starts the bridge without replacing a running one and asks it fo
     assert.equal(f.written.length, 1);
     assert.match(f.written[0].name, /^req-panel-\d+-\d+$/);
     assert.equal(f.written[0].text, "usb\n");
+    assert.deepEqual(f.pids, [7], "the stream reaches the running bridge");
     assert.ok(lines.some((l) => /running bridge/.test(l)));
   } finally { await cast.stop("done"); }
 });
@@ -221,28 +223,28 @@ test("a bridge that was not running is started for USB and no request is written
   await cast.stop("done");
   assert.equal(f.written.length, 0);
   assert.deepEqual(f.launches, [{ index: 0, args: [], replace: false }]);
+  assert.deepEqual(f.pids, [42], "the stream reaches the bridge the launch started");
 });
 
-test("a failed video open launches no bridge and fails the start", async () => {
-  let launched = false;
-  const f = fakeClient({ video: () => { throw new Error("video interface is in use"); }, launch: async () => { launched = true; return { alreadyRunning: false }; } });
+test("a stream that cannot be opened after the launch fails the start", async () => {
+  const f = fakeClient({ stream: () => { throw new Error("no such stream"); } });
   const health = new Health(false);
-  await assert.rejects(startPanelCast({ client: f.client, health, want: { format: "h264" }, onFrame: () => {} }), /in use/);
-  assert.equal(launched, false);
+  await assert.rejects(startPanelCast({ client: f.client, health, want: { format: "h264" }, onFrame: () => {} }), /no such stream/);
+  assert.equal(f.launches.length, 1);
   assert.equal(health.snapshot().state, "ended");
-  assert.match(health.snapshot().detail, /in use/);
+  assert.match(health.snapshot().detail, /no such stream/);
 });
 
-test("a request file that cannot be written fails the start with the reason", async () => {
+test("a request file that cannot be written fails the start with the reason and opens no stream", async () => {
   const f = fakeClient({
-    launch: async () => ({ alreadyRunning: true }),
+    launch: async () => ({ pid: 7, alreadyRunning: true }),
     writeRunFile: async () => { throw new Error("no space left"); },
   });
   await assert.rejects(startPanelCast({ client: f.client, health: new Health(false), want: { format: "h264" }, onFrame: () => {} }), /no space left/);
-  assert.equal(f.closed(), 1);
+  assert.deepEqual(f.pids, []);
 });
 
-test("a launch failure carries the bridge's last log line and releases the video interface", async () => {
+test("a launch failure carries the bridge's last log line and opens no stream", async () => {
   const log = new TextEncoder().encode("10 mode usb\n20 not serving: the network mod has no link to give (switch Network on)\n");
   const f = fakeClient({
     launch: async () => { throw new Error("waiting for ready timed out"); },
@@ -254,7 +256,7 @@ test("a launch failure carries the bridge's last log line and releases the video
   const health = new Health(false);
   await assert.rejects(startPanelCast({ client: f.client, health, want: { format: "h264" }, onFrame: () => {} }),
     /waiting for ready timed out: not serving: the network mod has no link to give/);
-  assert.equal(f.closed(), 1);
+  assert.deepEqual(f.pids, []);
   assert.match(health.snapshot().detail, /network mod has no link/);
 });
 
@@ -267,17 +269,35 @@ test("a launch failure keeps its own reason when the bridge log cannot be read",
     /^Error: control link closed$/);
 });
 
-test("cancelling while the launch waits closes the video interface and starts nothing else", async () => {
+test("cancelling a pending stream open ends at once and closes the late stream", async () => {
+  const controller = new AbortController();
+  const f = fakeClient({});
+  const health = new Health(false);
+  const opening = Promise.withResolvers<void>();
+  const started = Promise.withResolvers<void>();
+  f.client.stream.open = () => { started.resolve(); return opening.promise; };
+  const cast = startPanelCast({ client: f.client, health, want: { format: "h264" }, onFrame: () => {}, signal: controller.signal });
+  await started.promise;
+  controller.abort();
+  await assert.rejects(Promise.race([cast, sleep(500)]), /cancelled/);
+  assert.equal(health.snapshot().state, "ended");
+  assert.equal(f.closed(), 0);
+  opening.resolve();
+  await sleep(0);
+  assert.equal(f.closed(), 1);
+});
+
+test("cancelling while the launch waits opens no stream and starts nothing else", async () => {
   const controller = new AbortController();
   const f = fakeClient({
     launch: async () => {
       controller.abort();
       await new Promise<void>(() => {});
-      return { alreadyRunning: false };
+      return { pid: 42, alreadyRunning: false };
     },
   });
   await assert.rejects(startPanelCast({
     client: f.client, health: new Health(false), want: { format: "h264" }, onFrame: () => {}, signal: controller.signal,
   }), /cancelled/);
-  assert.equal(f.closed(), 1);
+  assert.deepEqual(f.pids, []);
 });

@@ -1,7 +1,7 @@
-// A Screen Cast session on the standalone panel: the USB video interface comes from PanelClient.video
-// (the panel host opens it), the bridge is launched through PanelClient.launch without replacing a
-// running one, and a running bridge is asked for the USB interface or the network with a request
-// file in Screen Cast's run directory (PanelClient.writeRunFile).
+// A Screen Cast session on the standalone panel: the bridge is launched through PanelClient.launch
+// without replacing a running one, a running bridge is asked to offer its link stream or to serve the
+// network with a request file in Screen Cast's run directory (PanelClient.writeRunFile), and the
+// stream comes from PanelClient.stream (the panel host opens it for the launch's pid).
 import type { PanelClient } from "#tg/panel";
 import contract from "../contract.json" with { type: "json" };
 import { startCast, type Cast, type Pipe } from "./cast.ts";
@@ -20,10 +20,10 @@ export interface PanelCastOptions {
 
 let requestSeq = 0;
 
-/** Ask a running bridge to take the USB video interface or to serve the network too. */
+/** Ask a running bridge to offer its link stream or to serve the network too. */
 export async function requestBridge(client: PanelClient, line: "usb" | "net", onLog?: (line: string) => void): Promise<void> {
   const name = `req-panel-${Date.now()}-${++requestSeq}`;
-  onLog?.(line === "net" ? "asking the running bridge to serve the network" : "asking the running bridge for the USB video interface");
+  onLog?.(line === "net" ? "asking the running bridge to serve the network" : "asking the running bridge for its link stream");
   await client.writeRunFile(name, new TextEncoder().encode(`${line}\n`));
 }
 
@@ -46,31 +46,37 @@ async function launchError(client: PanelClient, error: unknown): Promise<Error> 
   } catch { return new Error(message); }
 }
 
-/** Start (or join) the bridge for USB and wrap the panel host's video interface in a cast session. */
+/** Start (or join) the bridge for USB and wrap its link stream (the panel host opens it) in a cast session. */
 export async function startPanelCast(o: PanelCastOptions): Promise<Cast> {
-  if (o.signal?.aborted) { o.health.end("the start was cancelled"); throw new Error("the start was cancelled"); }
-  try { await o.client.video.open(); }
-  catch (e) { o.health.end(e instanceof Error ? e.message : String(e)); throw e; }
-  const pipe: Pipe = {
-    send: (b) => o.client.video.send(b),
-    recv: () => o.client.video.recv(),
-    close: () => o.client.video.close(),
-  };
+  const fail = (e: unknown) => { o.health.end(e instanceof Error ? e.message : String(e)); return e; };
+  if (o.signal?.aborted) throw fail(new Error("the start was cancelled"));
   const cancelled = cancelledBy(o.signal);
+  // the stream reaches the bridge the launch answered (the one it started, or the one already running)
+  const asking = (async () => {
+    let r: { pid: number; alreadyRunning: boolean };
+    try { r = await o.client.launch(0, [], { replace: false }); }
+    catch (e) { throw await launchError(o.client, e); }
+    if (r.alreadyRunning && !o.signal?.aborted) await requestBridge(o.client, "usb", o.onLog);
+    return r;
+  })();
+  const launched = await Promise.race([asking, cancelled]).catch((e) => { throw fail(e); });
+  if (launched === "cancelled" || o.signal?.aborted) throw fail(new Error("the start was cancelled"));
+  const opening = o.client.stream.open({ pid: launched.pid });
+  const result = await Promise.race([opening, cancelled]).catch((e) => { throw fail(e); });
+  if (result === "cancelled" || o.signal?.aborted) {
+    // StreamClose can wait for a reply timeout. Let the caller leave now.
+    void opening.then(() => o.client.stream.close()).catch(() => {});
+    throw fail(new Error("the start was cancelled"));
+  }
+  const pipe: Pipe = {
+    send: (b) => o.client.stream.send(b),
+    recv: () => o.client.stream.recv(),
+    close: () => o.client.stream.close(),
+  };
   try {
-    const asking = (async () => {
-      let r: { alreadyRunning: boolean };
-      try { r = await o.client.launch(0, [], { replace: false }); }
-      catch (e) { throw await launchError(o.client, e); }
-      if (r.alreadyRunning) await requestBridge(o.client, "usb", o.onLog);
-      return r;
-    })();
-    if (await Promise.race([asking, cancelled]) === "cancelled" || o.signal?.aborted)
-      throw new Error("the start was cancelled");
     return await startCast({ pipe, transport: "USB", want: o.want, health: o.health, onFrame: o.onFrame, onLog: o.onLog, signal: o.signal });
   } catch (e) {
     await pipe.close().catch(() => {});
-    o.health.end(e instanceof Error ? e.message : String(e));
-    throw e;
+    throw fail(e);
   }
 }

@@ -33,7 +33,7 @@ const STDIO: "ignore" | ["ignore", "ignore", number] = SAN ? ["ignore", "ignore"
 before(() => {
   const san = SAN === "thread" ? ["-g", "-fsanitize=thread"] : SAN === "address" ? ["-g", "-fsanitize=address,undefined", "-fno-sanitize-recover=undefined"] : [];
   const cc = [...san, "-O1", "-Wall", "-Wextra", "-Werror", "-std=gnu11", "-pthread", "-I", resolve(HERE, "../bridge"),
-    "-I", resolve(HERE, "../gen"), "-I", join(ROOT, "device/lib/usbvideo"), "-I", join(ROOT, "device/sdk")];
+    "-I", resolve(HERE, "../gen"), "-I", join(ROOT, "device/sdk")];
   execFileSync("cc", [...cc, "-o", BIN, resolve(HERE, "bridge_test.c"), resolve(HERE, "../bridge/fanout.c"), resolve(HERE, "../bridge/net.c"), resolve(HERE, "../bridge/net_ask.c"), resolve(HERE, "../bridge/http.c"), resolve(HERE, "../bridge/audience.c"), resolve(HERE, "../bridge/rate.c")]);
   execFileSync("cc", [...cc, "-o", DRONE, resolve(HERE, "drone_test.c")]);
 });
@@ -156,8 +156,8 @@ test("a serving bridge moves its listeners without dropping a viewer; a launch r
       assert.equal(g.logText().split(`cannot listen on TCP port ${taken}`).length, 2, "a failure is logged once");
       await once(viewer, "data", { signal: AbortSignal.timeout(2000) });
     } finally { viewer.destroy(); probe.close(); }
-    // No fake USB endpoints: the new bridge must attempt USB (and fail), not simply stop the old bridge and report success.
-    const replacement = g.request();
+    // No link to offer the stream on: the new bridge must attempt USB (and fail), not simply stop the old bridge and report success.
+    const replacement = g.request({ TG_TEST_NO_LINK: "1" });
     assert.equal((await once(replacement, "exit", { signal: AbortSignal.timeout(10000) }))[0], 1);
     assert.match(g.logText(), /mode usb \(asked\)/);
     assert.equal((await exited)[0], 0);
@@ -213,7 +213,7 @@ test("a USB bridge that does not exit is killed by its replacement; a tap stops 
   const gone = once(stuck, "exit");
   try {
     await g.until("holder", () => existsSync(join(g.dir, "held")));
-    const replacement = g.request();
+    const replacement = g.request({ TG_TEST_NO_LINK: "1" });
     assert.equal((await once(replacement, "exit", { signal: AbortSignal.timeout(15000) }))[0], 1, g.logText());
     assert.equal((await gone)[1], "SIGKILL");
     assert.match(g.logText(), /mode usb \(asked\)/);
@@ -447,7 +447,7 @@ test("the drone source has one shape and one source runs at a time, over TCP", {
   }
 });
 
-/** The USB interface as a unix socket server: the bridge's fake bulk_open connects to it. */
+/** The PC on the link stream as a unix socket server: the bridge's fake tg_stream_accept connects to it. */
 async function usbServer(path: string) {
   const conns: Socket[] = [];
   const server = createServer((c) => { conns.push(c); }).listen(path);
@@ -458,6 +458,30 @@ async function usbServer(path: string) {
     close: () => { for (const c of conns) c.destroy(); server.close(); },
   };
 }
+
+test("a network bridge accepts StreamOpen even before it reads the request file", async () => {
+  const [port] = await freePorts(1);
+  const g = goggles();
+  g.save(port, null);
+  mkdirSync(join(g.dir, "screencast"));
+  const bridge = g.tap({ TG_TEST_REAL_STREAM: "1" });
+  const exited = once(bridge, "exit");
+  let pc: Socket | undefined;
+  try {
+    await g.until("startup", () => existsSync(g.ready));
+    pc = connect(join(g.dir, "screencast", device.files.stream_socket));
+    await once(pc, "connect");
+    writeFileSync(join(g.dir, "req-test-1-1"), "usb\n");
+    const u = watcher(pc, 9);
+    u.send();
+    await u.until(() => u.frames > 2, "frames on the link stream");
+    assert.match(g.logText(), /link stream send buffer \d+ KB/);
+  } finally {
+    pc?.destroy();
+    bridge.kill();
+    await exited;
+  }
+});
 
 test("USB joins a running network bridge through a request file and leaves without ending the network viewers", { timeout: 40000 }, async () => {
   const [port] = await freePorts(1);
@@ -485,7 +509,7 @@ test("USB joins a running network bridge through a request file and leaves witho
       if (round === 0) {
         // a second request while the interface is served is answered, not queued behind it
         writeFileSync(join(g.dir, "req-test-2-0"), "usb\n");
-        await g.until("the second usb request answered", () => g.logText().includes("usb: this bridge already serves the USB video interface"));
+        await g.until("the second usb request answered", () => g.logText().includes("usb: this bridge already offers the link stream"));
       }
       const seen = n1.frames;
       pc.write(quit());
@@ -520,7 +544,7 @@ test("a USB-only bridge reads request files: net starts the network, a second us
     await u.until(() => u.frames > 3, `USB frames: ${g.logText()}`);
     assert.equal(g.lock(), "usb");
     writeFileSync(join(g.dir, "req-test-1-1"), "usb\n");
-    await g.until("a second usb request answered", () => g.logText().includes("usb: this bridge already serves"));
+    await g.until("a second usb request answered", () => g.logText().includes("usb: this bridge already offers"));
     writeFileSync(join(g.dir, "req-test-1-2"), "net\n");
     await g.until("the network served", () => g.logText().includes(`listening on ${loop} TCP ${port}`));
     assert.equal(g.lock(), "usb+net");
@@ -543,12 +567,12 @@ test("a USB-only bridge reads request files: net starts the network, a second us
   }
 });
 
-test("a usb request that arrives while the interface is being given back gets the next PC", { timeout: 30000 }, async () => {
+test("a usb request that arrives as the last PC leaves gets the next PC", { timeout: 30000 }, async () => {
   const [port] = await freePorts(1);
   const g = goggles();
   g.save(port, null);
   const usb = await usbServer(join(g.dir, "usb.sock"));
-  const bridge = g.tap({ TG_TEST_USB_SOCK: usb.path, TG_TEST_DRAIN_MS: "1500" });
+  const bridge = g.tap({ TG_TEST_USB_SOCK: usb.path });
   const exited = once(bridge, "exit");
   try {
     await g.until("startup", () => existsSync(g.ready));
@@ -559,7 +583,6 @@ test("a usb request that arrives while the interface is being given back gets th
     first.sock.write(quit());
     await first.until(() => first.done === "the PC quit", "the first PC leaves");
     writeFileSync(join(g.dir, "req-test-1-2"), "usb\n");
-    await g.until("the request met the hand-back", () => g.logText().includes("the interface is being given back"));
     const second = watcher(await usb.next(1), 2);
     second.send();
     await second.until(() => second.frames > 2, `the next PC is served: ${g.logText()}`);
@@ -586,28 +609,6 @@ test("a USB-only bridge leaves when its PC does", { timeout: 20000 }, async () =
   } finally {
     usb.close();
     if (bridge.exitCode === null && bridge.signalCode === null) bridge.kill();
-    await exited;
-  }
-});
-
-test("a video interface held by another program is refused with its name, and the network goes on", { timeout: 20000 }, async () => {
-  const [port] = await freePorts(1);
-  const g = goggles();
-  g.save(port, null);
-  const bridge = g.tap({ TG_TEST_USB_HOLDER: "pcdisplay (pid 9, start 9)" });
-  const exited = once(bridge, "exit");
-  const socks: Socket[] = [];
-  try {
-    await g.until("startup", () => existsSync(g.ready));
-    writeFileSync(join(g.dir, "req-test-1-1"), "usb\n");
-    await g.until("the holder named", () => g.logText().includes("the USB video interface is in use by pcdisplay (pid 9, start 9): close it first"), 10000);
-    await g.until("the lock back to net", () => g.lock() === "net");
-    const n1 = await viewer(port, 1);
-    socks.push(n1.sock);
-    await n1.until(() => n1.frames > 0, "the network still serves");
-  } finally {
-    for (const c of socks) c.destroy();
-    bridge.kill();
     await exited;
   }
 });
@@ -841,10 +842,10 @@ test("a request file still being written (core.link's .part) is left to its writ
     writeFileSync(join(g.dir, "req-test-1-2"), "bogus\n");
     await g.until("the next request read", () => g.logText().includes("ignored a request file: bogus"));
     assert.ok(existsSync(part), `the writer's file is still there to rename: ${g.logText()}`);
-    assert.ok(!g.logText().includes("USB video interface"), g.logText());
+    assert.ok(!g.logText().includes("waiting for a PC"), g.logText());
     assert.ok(!existsSync(join(g.dir, "req-fifo-1-1")), g.logText());
     renameSync(part, join(g.dir, "req-web-1-1"));
-    await g.until("the renamed request taken", () => !existsSync(join(g.dir, "req-web-1-1")) && g.logText().includes("USB video interface"));
+    await g.until("the renamed request taken", () => !existsSync(join(g.dir, "req-web-1-1")) && g.logText().includes("waiting for a PC"));
   } finally {
     bridge.kill();
     await exited;

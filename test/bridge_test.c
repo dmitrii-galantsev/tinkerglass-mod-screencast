@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-/* The bridge's session over a socketpair standing in for the USB video interface, with fake
- * sources: a stale HELO accepted first still lets the current PC start (also when that HELO's
- * QUIT came with it, or asked for the same stream in other words), a request the bridge cannot
- * serve is refused, a second request with other settings ends the session. Taking the interface
- * waits for a holder still naming itself, the interface goes back when the ready marker cannot be
- * written, and STAT's interval ends when the source's counters were read. */
+/* The bridge's session over a socketpair standing in for the link stream, with fake sources: a
+ * stale HELO accepted first still lets the current PC start (also when that HELO's QUIT came with
+ * it, or asked for the same stream in other words), a request the bridge cannot serve is refused, a
+ * second request with other settings ends the session. No PC is waited for when the ready marker
+ * cannot be written, and STAT's interval ends when the source's counters were read. */
 #define _GNU_SOURCE
 #include <assert.h>
 #include <limits.h>
@@ -16,62 +15,53 @@ static int stuck_kill(pid_t pid, int sig);
 #include "../bridge/http.h"
 /* the bridge registers its HTTP listener at start; only the HTTP tests (http_driver.c) want it bound */
 #define http_listen() do { if (getenv("TG_TEST_HTTP")) (http_listen)(); } while (0)
+/* the link stream (tg_stream.h, included here first so the bridge's include adds nothing) comes from the fakes below */
+#include "tg_stream.h"
+static int fake_stream_listen(const char *mod);
+static int fake_stream_accept(int fd, int timeout_ms);
+#define tg_stream_listen fake_stream_listen
+#define tg_stream_accept fake_stream_accept
 #define main bridge_main
 #include "../bridge/screencast_bridge.c"
 #undef main
 #undef kill
+#undef tg_stream_listen
+#undef tg_stream_accept
 static int stuck_kill(pid_t pid, int sig) {
     if (getenv("TG_TEST_STUCK_KIDS") && pid > 1 && pid != getpid() && (sig == SIGTERM || sig == SIGKILL)) return 0;
     return kill(pid, sig);
 }
 
-/* ---- fake sources and interface ---- */
+/* ---- fake sources and link stream ---- */
 #include "fake_sources.h"
-int bulk_ready(void) { return 1; }
-static int g_busy;                      /* bulk_open says EBUSY this many times, naming g_busy_by */
-static const char *g_busy_by = "";
-static int g_iface = -1;                /* then gives this, or fails */
-static int g_opens, g_closes;
-static int g_sock_fd = -1;              /* TG_TEST_USB_SOCK: the interface is a connection to the test's server */
-int bulk_open(const char *who, char *holder, size_t holder_n) {
-    (void)who;
-    g_opens++;
-    if (getenv("TG_TEST_USB_HOLDER")) {
-        snprintf(holder, holder_n, "%s", getenv("TG_TEST_USB_HOLDER"));
-        errno = EBUSY;
+static int g_listens, g_accepts;
+/* TG_TEST_USB_SOCK: each stream is a connection to the test's server (the PC); else none comes.
+ * TG_TEST_NO_LINK: no link server to offer the stream to (tg_stream_listen fails). */
+static int fake_stream_listen(const char *mod) {
+    if (getenv("TG_TEST_REAL_STREAM")) return tg_stream_listen(mod);
+    g_listens++;
+    if (getenv("TG_TEST_NO_LINK")) {
+        errno = ECONNREFUSED;
         return -1;
     }
-    if (getenv("TG_TEST_USB_SOCK")) {
-        struct sockaddr_un a = { .sun_family = AF_UNIX };
-        snprintf(a.sun_path, sizeof a.sun_path, "%s", getenv("TG_TEST_USB_SOCK"));
-        int fd = socket(AF_UNIX, SOCK_STREAM, 0);
-        if (fd < 0 || connect(fd, (struct sockaddr *)&a, sizeof a) < 0) {
-            if (fd >= 0) close(fd);
-            errno = ENODEV;
-            return -1;
-        }
-        g_sock_fd = fd;
-        return fd;
-    }
-    if (g_busy) {
-        g_busy--;
-        snprintf(holder, holder_n, "%s", g_busy_by);
-        errno = EBUSY;
+    return open("/dev/null", O_RDONLY | O_CLOEXEC);
+}
+static int fake_stream_accept(int fd, int timeout_ms) {
+    if (getenv("TG_TEST_REAL_STREAM")) return tg_stream_accept(fd, timeout_ms);
+    g_accepts++;
+    if (!getenv("TG_TEST_USB_SOCK")) {
+        usleep((useconds_t)(timeout_ms < 0 ? 200 : timeout_ms) * 1000);
+        errno = ETIMEDOUT;
         return -1;
     }
-    if (g_iface < 0) errno = ENODEV;
-    return g_iface;
-}
-static int g_signal_ok;                 /* bulk_signal_holder reports a signal sent through the pidfd */
-int bulk_signal_holder(const char *who, const char *holder, int sig) { (void)who; (void)holder; (void)sig; return g_signal_ok; }
-int bulk_drain(int ms) {
-    (void)ms;
-    if (getenv("TG_TEST_DRAIN_MS")) usleep((useconds_t)atoi(getenv("TG_TEST_DRAIN_MS")) * 1000);
-    return 0;
-}
-void bulk_close(void) {
-    g_closes++;
-    if (g_sock_fd >= 0) { close(g_sock_fd); g_sock_fd = -1; }
+    struct sockaddr_un a = { .sun_family = AF_UNIX };
+    snprintf(a.sun_path, sizeof a.sun_path, "%s", getenv("TG_TEST_USB_SOCK"));
+    int c = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (c >= 0 && connect(c, (struct sockaddr *)&a, sizeof a) == 0) return c;
+    int e = errno;
+    if (c >= 0) close(c);
+    errno = e;
+    return -1;
 }
 
 /* ---- the PC side ---- */
@@ -195,71 +185,26 @@ static int hold_usb(void) {
 static atomic_int g_usb_done, g_usb_rc;
 static void *run_usb(void *unused) { (void)unused; usb_session(); atomic_store(&g_usb_rc, 0); atomic_store(&g_usb_done, 1); return NULL; }
 
-/* the interface: a holder that has not named itself yet is waited for, a named one other than us is not */
+/* the link stream: offered once for the bridge's life; without a ready marker no PC is waited for */
 static void interface_tests(void) {
-    int sv[2];
-    assert(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
-    g_iface = sv[0];
-    g_busy = 3;
-    g_busy_by = "";
-    g_opens = 0;
-    assert(take_interface() == sv[0] && g_opens == 4);
-    char ldir[] = "/tmp/screencast-takeover-XXXXXX";
-    assert(mkdtemp(ldir));
-    snprintf(g_log_path, sizeof g_log_path, "%s/bridge.log", ldir);
-    assert((g_log = fopen(g_log_path, "we")));
-    g_quota = mmap(NULL, sizeof *g_quota, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
-    assert(g_quota != MAP_FAILED);
-    atomic_store(&g_quota->window_ms, (long long)(now_us() / 1000));
-    g_signal_ok = 1;
-    g_busy = 2;
-    g_busy_by = "screencast (pid 7, start 77)";
-    assert(take_interface() == sv[0]);
-    g_signal_ok = 0;
-    char logged[512] = "";
-    FILE *lf = fopen(g_log_path, "re");
-    assert(lf);
-    size_t got = fread(logged, 1, sizeof logged - 1, lf);
-    fclose(lf);
-    logged[got] = 0;
-    assert(strstr(logged, "asking the running Screen Cast bridge (screencast (pid 7, start 77))"));
-    assert(strstr(logged, "took the USB video interface from the Screen Cast bridge screencast (pid 7, start 77), signalled through its pidfd"));
-    fclose(g_log);
-    g_log = NULL;
-    munmap(g_quota, sizeof *g_quota);
-    g_quota = NULL;
-    unlink(g_log_path);
-    rmdir(ldir);
-    g_busy = 1000;
-    g_busy_by = "pcdisplay (pid 9, start 9)";
-    g_opens = 0;
-    assert(take_interface() == -1 && g_opens == 2);
-    g_busy = 1000;
-    g_busy_by = "";
-    uint64_t t0 = now_us();
-    assert(take_interface() == -1 && now_us() - t0 < 3000000u);
-    g_busy = 0;
-
-    /* no ready marker (its temporary file cannot be made): the interface goes back at once, not after FIRST_CLIENT_S */
+    /* no ready marker (its temporary file cannot be made): the session gives up at once, not after FIRST_CLIENT_S */
     char dir[] = "/tmp/screencast-ready-XXXXXX";
     assert(mkdtemp(dir));
     setenv("TG_RUN_DIR", dir, 1);
     char blocker[320];
     snprintf(blocker, sizeof blocker, "%s.tmp", tmp_path(TG_FILE_APP_READY));
     assert(mkdir(blocker, 0755) == 0);
-    g_closes = 0;
+    g_listens = g_accepts = 0;
+    uint64_t t0 = now_us();
     pthread_t t;
     assert(pthread_create(&t, NULL, run_usb, NULL) == 0);
     for (int i = 0; i < 300 && !atomic_load(&g_usb_done); i++) usleep(10000);
     assert(atomic_load(&g_usb_done));
     pthread_join(t, NULL);
-    assert(atomic_load(&g_usb_rc) == 0 && g_closes == 1);
+    assert(g_listens == 1 && g_accepts == 0 && now_us() - t0 < 3000000u);
     rmdir(blocker);
     rmdir(dir);
     unsetenv("TG_RUN_DIR");
-    close(sv[0]);
-    close(sv[1]);
-    g_iface = -1;
 }
 
 int main(int argc, char **argv) {

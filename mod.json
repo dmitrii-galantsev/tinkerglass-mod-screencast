@@ -1,11 +1,11 @@
 {
   "schema": 3,
-  "sdk": "^1.2.0",
+  "sdk": "^1.5.0",
   "id": "screencast",
   "name": "Screen Cast",
-  "version": "0.8.3",
+  "version": "0.9.0",
   "summary": "Watch the drone's video on several PCs at once, over USB and the network.",
-  "description": "Sends the goggles' own H.264 liveview stream (drone video and OSD), or the drone's camera picture as raw NV12 frames without OSD, to a PC, to watch or record it: over the tinkerglass USB video interface, or over the network while the Network mod's link is up (switch Network on first; Screen Cast does not start it). The network stream has no password or encryption: anyone on that network can watch it. It reads the streams from DJI's media data service as a receiver, and never writes to DJI's files. Start it with tg screencast (tg screencast --serve for the network) or from this panel; the menu entry starts it and, started again, stops it. It shares the USB video interface with PC Display: one of them at a time.",
+  "description": "Sends the goggles' own H.264 liveview stream (drone video and OSD), or the drone's camera picture as raw NV12 frames without OSD, to a PC, to watch or record it: as a stream over the tinkerglass link (USB or ADB), or over the network while the Network mod's link is up (switch Network on first; Screen Cast does not start it). The network stream has no password or encryption: anyone on that network can watch it. It reads the streams from DJI's media data service as a receiver, and never writes to DJI's files. Start it with tg screencast (tg screencast --serve for the network) or from this panel; the menu entry starts it and, started again, stops it.",
   "authors": [
     "rodrigoniebla-cyber"
   ],
@@ -20,13 +20,13 @@
   "requires": {
     "network": ">=0.5.0 <0.6.0",
     "core.menu": "^1.1.0",
-    "core.link": "^1.1.1"
+    "core.link": "^1.2.0"
   },
   "default": false,
   "maturity": "beta",
   "capabilities": [
     "subscribes to DJI's liveview and wireless-decoder media data channels while a PC watches, once for all viewers (H.264 and drone sources, one at a time)",
-    "the USB video interface (one program at a time)",
+    "a link stream to one PC at a time (core.link)",
     "reads and removes request files named req-* in its own run directory (run/screencast), written by the panel and tg screencast",
     "reads the Network mod's link status and address",
     "a TCP port on the Network link's address with no password, up to four network viewers beside one USB viewer, and a UDP discovery port that answers only on that link",
@@ -52,9 +52,6 @@
           "bridge/audience.c",
           "bridge/rate.c",
           "bridge/hwenc.c"
-        ],
-        "use": [
-          "usbvideo"
         ],
         "libs": [
           "dl",

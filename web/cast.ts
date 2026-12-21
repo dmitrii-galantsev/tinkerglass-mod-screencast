@@ -1,4 +1,4 @@
-// One Screen Cast session over any byte pipe (the USB video interface through the panel host, a
+// One Screen Cast session over any byte pipe (the link stream through the panel host, a
 // network socket, a recording): the wire protocol, health, frames, stop and the start timeouts.
 // No platform imports: the panel host, the CLI and tests supply the pipe.
 import { panelLimits } from "#tg/panel";
@@ -38,11 +38,11 @@ const INFO_MS = 5000;
 const NV12_INFO_MS = 2 * panelLimits.liveviewFirstFrameMs + 6000;
 /** A liveview source that gives no frame within this long is taken as unavailable. */
 const FIRST_FRAME_MS = 4000;
-/** Stopping waits this long for QUIT to go out, and again for the interface to close. */
+/** Stopping waits this long for QUIT to go out, and again for the stream to close. */
 const STOP_WAIT_MS = 1000;
 const PING_MS = 1000;
 /** A started cast that hears nothing this long has lost its bridge (STAT comes every second): one
- *  that was replaced or killed sends no DONE, and the read just waits while tg-usbd keeps ep0. */
+ *  that was killed may send no DONE. */
 const SILENT_MS = 4000;
 
 const CANCELLED = "the start was cancelled";
@@ -113,8 +113,7 @@ export async function startCast(o: CastOptions): Promise<Cast> {
   const stop = (why = "stopped") => stopping ??= (async () => {
     running = false;
     clearInterval(pinger);
-    // only once answered: a QUIT the bridge never read stays in the endpoint after the HELO before
-    // it, and a later bridge would answer that HELO and then end the next PC's cast on it
+    // A bridge that has not answered has nothing to quit.
     if (info) send(quit());
     // the bridge may be gone or not reading: QUIT and the close are best-effort, bounded
     await Promise.race([tail, deadline(STOP_WAIT_MS, "").expired]);
@@ -160,7 +159,7 @@ export async function startCast(o: CastOptions): Promise<Cast> {
 
   send(ping(performance.now() * 1000));
   send(hello(nonce, o.want));
-  const first = await until(gotInfo.promise, deadline(o.want.format === "nv12" ? NV12_INFO_MS : INFO_MS, `the Screen Cast bridge did not answer on the ${transport === "USB" ? "USB video interface" : "network connection"}`));
+  const first = await until(gotInfo.promise, deadline(o.want.format === "nv12" ? NV12_INFO_MS : INFO_MS, `the Screen Cast bridge did not answer on the ${transport === "USB" ? "link stream" : "network connection"}`));
   // INFO then DONE is a refusal for any format: a frame, or the end, decides
   await until(gotFrame.promise, deadline(FIRST_FRAME_MS, `no frame within ${FIRST_FRAME_MS / 1000} s`));
   if (reader.skipped) o.onLog?.(`skipped ${reader.skipped} bytes of an earlier session`);

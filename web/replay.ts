@@ -44,8 +44,7 @@ const be64 = (v: number) => { const b = new Uint8Array(8); new DataView(b.buffer
  * (performance.now() * 1000). With `refuse`, the bridge answers the HELO with INFO and DONE(refuse); `pixfmt` is what INFO announces.
  * A HELO for the drone's NV12 picture is refused: a recording of the liveview has none.
  */
-export interface ReplayPipe extends Pipe { interfaceNumber: number; packetSize: number }
-export function replayInterface(units: Uint8Array[], opts: { fps?: number; deviceOffsetUs?: number; refuse?: string; pixfmt?: number } = {}): ReplayPipe {
+export function replayStream(units: Uint8Array[], opts: { fps?: number; deviceOffsetUs?: number; refuse?: string; pixfmt?: number } = {}): Pipe {
   // an empty recording (or an error page that held no access unit) fails here, not in the timer
   if (!units.length && opts.refuse === undefined) throw new Error("the recording holds no H.264 access unit");
   const fps = opts.fps ?? 30, off = opts.deviceOffsetUs ?? 5_000_000;
@@ -85,8 +84,6 @@ export function replayInterface(units: Uint8Array[], opts: { fps?: number; devic
   }
 
   return {
-    interfaceNumber: 0,
-    packetSize: 512,
     async send(data: Uint8Array) {
       const tag = String.fromCharCode(...data.subarray(4, 8));
       const dv = new DataView(data.buffer, data.byteOffset, data.byteLength);

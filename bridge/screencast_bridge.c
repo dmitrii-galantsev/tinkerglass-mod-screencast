@@ -6,27 +6,24 @@
  *   dji_media_server ── liveview channel (MDC, H.264) ──► liveview.c ──┐
  *   dji_media_server ── wireless-decoder channel (NV12) ─► drone.c ────┴─► fanout.c ring
  *                                                                             │ one thread per
- *                                     USB video interface / TCP connections ──┘ viewer
+ *                       a link stream (core.link) / TCP connections ──┘ viewer
  *
  * Started by a launch request (tg screencast, the web panel, both through the control link): USB;
  * with --network (tg screencast --serve) the network's link or, when none is up, nothing; with --stop
  * (tg screencast --stop) it only stops a running bridge; or by a press on its page in More → tinkerglass → Mods ($TG_LAUNCHED_BY=menu): it stops a running bridge, or else serves on
  * the network mod's link when it is up or coming up (the Network switch), else USB. A bridge holds
  * $TG_RUN_DIR/bridge.lock for its lifetime; one that starts asks the holder to exit first.
- * USB: it takes the video interface (device/lib/usbvideo: one
- * program at a time; PC Display is not asked to exit), writes its pid to $TG_RUN_DIR/ready,
- * serves one PC and exits: when that PC leaves, or when none says HELO within FIRST_CLIENT_S.
+ * USB: it offers a link stream (tg_stream.h: StreamOpen "screencast" on a link interface or over
+ * ADB), writes its pid to $TG_RUN_DIR/ready, serves the first PC that opens it and exits: when
+ * that PC leaves, or when none opens it and says HELO within FIRST_CLIENT_S each.
  * Network: the bridge reads the network mod's link with `network status` (net_ask.c; only the Network
  * switch starts or stops it), listens on TCP on the link's address and answers UDP discovery on its
- * interface (net.c), writes ready, and serves each connection in a process of its own, one casting
- * PC at a time, until stopped or NET_IDLE_S without a casting PC or a discovery request. The source
- * runs only while a PC is there. The bridge leaves the display
- * alone; it writes only its run dir. Wire format: bridge.h.
+ * interface (net.c), writes ready, and serves until stopped or idle without a viewer or discovery
+ * request. The bridge leaves the display alone; it writes only its run dir.
  *
  * A network bridge serves one thread per connection (client_slots of them) and, on a `usb` request
- * file in its run directory, takes the video interface and serves that PC as one more viewer
- * without ending the others; it leaves the interface to the PC it serves and stays while it serves
- * the network. Wire format: bridge.h.
+ * file in its run directory, accepts the link stream and serves the PC that opens it as one
+ * more viewer without ending the others; it stays while it serves the network. Wire format: bridge.h.
  */
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
@@ -61,8 +58,9 @@
 #include "http.h"
 #include "tg_contract.h"
 #include "tg_status.h"
+#include "tg_stream.h"
 
-#define FIRST_CLIENT_S TG_LIMIT_SCREENCAST_FIRST_CLIENT_S      /* a PC says HELO within this, else the interface goes back */
+#define FIRST_CLIENT_S TG_LIMIT_SCREENCAST_FIRST_CLIENT_S      /* a PC opens the stream and says HELO within this each */
 #define TAKEOVER_S TG_LIMIT_SCREENCAST_TAKEOVER_S              /* an older Screen Cast bridge has this long to exit */
 #define SEND_STALL_MS TG_LIMIT_SCREENCAST_SEND_STALL_MS        /* the PC stopped reading: the session ends */
 #define CONFIG_MAX 4096
@@ -80,9 +78,9 @@ static int g_lock = -1;
 static pthread_mutex_t g_lock_mu = PTHREAD_MUTEX_INITIALIZER;   /* the lock file's content */
 static atomic_int g_live_used;         /* DJI's client library ran in this process */
 static atomic_int g_net_serving;       /* this bridge serves the network link */
-static atomic_int g_usb_running;       /* the USB video interface is held by our thread */
+static atomic_int g_usb_running;       /* our thread offers or serves the link stream */
 static atomic_int g_usb_rc;            /* how that thread's last session ended: 0 or 1 */
-static atomic_int g_usb_handback;      /* that thread's PC has left and the interface is being given back */
+static atomic_int g_usb_handback;      /* that thread's PC has left */
 static atomic_int g_usb_again;         /* a usb request came during the hand-back: serve the next PC at once */
 static char g_link_ip[INET_ADDRSTRLEN];/* the address the listeners are bound to (g_status_mu) */
 static char g_net_portal[8];           /* the Network state's portal= port, empty when off (g_status_mu) */
@@ -498,7 +496,7 @@ static int handle_pc(conn_t *c) {
     return 0;
 }
 
-/* One viewer on one connection (USB video interface or TCP). The caller closes the fd. */
+/* One viewer on one connection (a link stream or TCP). The caller closes the fd. */
 static void session(conn_t *c) {
     uint8_t h[SCREENCAST_HELO_BODY];
     c->quit = 0;
@@ -691,7 +689,7 @@ static pthread_mutex_t g_ready_mu = PTHREAD_MUTEX_INITIALIZER;
 static int g_ready_users;
 static char g_ready[300];
 
-/* ---- the USB video interface ---------------------------------------------------------------- */
+/* ---- the link stream ------------------------------------------------------------------------ */
 
 static pid_t read_pid(const char *path) {
     char b[16] = "";
@@ -744,48 +742,6 @@ static void ready_clear(void) {
     pthread_mutex_unlock(&g_ready_mu);
 }
 
-/* The video interface for this bridge: an older Screen Cast bridge is asked to exit; anyone
- * else keeps it. The fd, or -1 (logged). */
-static int take_interface(void) {
-    for (int i = 0; i < 50 && !bulk_ready() && !g_exit; i++) usleep(100000);
-    if (!bulk_ready()) {
-        vlog("the USB video interface is not there: the goggles are not in the tinkerglass USB mode");
-        return -1;
-    }
-    uint64_t deadline = 0;
-    char asked[96] = "";
-    int unverified = 0, unnamed = 0;
-    while (!g_exit) {
-        char holder[96];
-        int fd = bulk_open("screencast", holder, sizeof holder);
-        if (fd >= 0) {
-            if (asked[0]) vlog("took the USB video interface from the Screen Cast bridge %s, signalled through its pidfd", asked);
-            return fd;
-        }
-        if (errno != EBUSY) { vlog("cannot open the USB video interface: %s", strerror(errno)); return -1; }
-        if (asked[0] && strcmp(asked, holder)) asked[0] = 0;
-        if (!asked[0]) {
-            if (bulk_signal_holder("screencast", holder, SIGTERM)) {
-                vlog("asking the running Screen Cast bridge (%s) to exit", holder);
-                snprintf(asked, sizeof asked, "%s", holder);
-                deadline = now_us() + TAKEOVER_S * 1000000ull;
-            } else if (!holder[0] && ++unnamed < 10) {
-                /* the holder took the lock and has not written its name yet: up to a second for it */
-            } else if (unverified++) {
-                vlog("the USB video interface is in use by %s: close it first", holder[0] ? holder : "another program");
-                return -1;
-            } else {
-                continue;              /* the holder may have just exited: the lock once more */
-            }
-        } else if (now_us() >= deadline) {
-            if (now_us() >= deadline + 3000000u) { vlog("the running Screen Cast bridge does not exit"); return -1; }
-            bulk_signal_holder("screencast", asked, SIGKILL);
-        }
-        usleep(100000);
-    }
-    return -1;
-}
-
 static pid_t bridge_owner(void) {
     struct flock f = { .l_type = F_WRLCK, .l_whence = SEEK_SET };
     if (fcntl(g_lock, F_GETLK, &f) < 0) return -1;
@@ -820,6 +776,8 @@ static unsigned long long start_of(pid_t pid) {
     return t;
 }
 
+/* the file name of the program a process runs, "" when gone: a bridge whose binary an install replaced is still one
+ * (its exe reads "<path> (deleted)") */
 static void exe_name(pid_t pid, char *out, size_t n) {
     char p[48], path[256];
     snprintf(p, sizeof p, "/proc/%d/exe", (int)pid);
@@ -867,17 +825,40 @@ static int take_over(void) {
     return bridge_owner() == pid ? -1 : 1;
 }
 
-/* The USB video interface as one more viewer. Returns 0 when its session ended, 1 when it never started. */
+/* The link stream's listener (tg_stream.h: StreamOpen "screencast" on a link interface or over ADB). It stays
+ * open while the bridge runs: a host that opens the stream before the USB thread takes it waits in the backlog. */
+static int g_sls = -1;
+
+/* A PC on the link stream as one more viewer. Returns 0 when its session ended or no PC opened the stream,
+ * 1 when it never started. */
 static int usb_session(void) {
-    int fd = take_interface();
-    if (fd < 0) return 1;
-    atomic_store(&g_live_used, 1);
-    if (ready_hold() < 0) {
-        bulk_close();
+    if (g_sls < 0 && (g_sls = tg_stream_listen("screencast")) < 0) {
+        vlog("cannot offer the link stream: %s", strerror(errno));
         return 1;
     }
+    if (ready_hold() < 0) return 1;
     status_update();
     vlog("waiting for a PC (%d s)", FIRST_CLIENT_S);
+    uint64_t deadline = now_us() + FIRST_CLIENT_S * 1000000ull;
+    int fd;
+    do fd = tg_stream_accept(g_sls, 200); while (fd < 0 && (errno == ETIMEDOUT || errno == EINTR) && !g_exit && now_us() < deadline);
+    if (fd < 0) {
+        int e = errno;
+        ready_release();
+        if (g_exit) vlog("stopped");
+        else if (e == ETIMEDOUT || e == EINTR) vlog("no PC opened the link stream within %d s", FIRST_CLIENT_S);
+        else vlog("the link stream: %s", strerror(e));
+        return 0;
+    }
+    /* Linux doubles the requested buffer. A whole liveview key frame should fit in one send. */
+    int sndbuf = TG_CAST_NET_SENDBUF_BYTES;
+    socklen_t len = sizeof sndbuf;
+    if (setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &sndbuf, sizeof sndbuf) < 0 ||
+        getsockopt(fd, SOL_SOCKET, SO_SNDBUF, &sndbuf, &len) < 0)
+        vlog("link stream send buffer: %s", strerror(errno));
+    else
+        vlog("link stream send buffer %d KB", sndbuf / 1024);
+    atomic_store(&g_live_used, 1);
     conn_t c;
     memset(&c, 0, sizeof c);
     c.io.fd = fd;
@@ -887,8 +868,8 @@ static int usb_session(void) {
     session(&c);
     atomic_store(&g_usb_handback, 1);
     ready_release();
-    bulk_drain(g_exit ? CLOSE_MS : SEND_STALL_MS);
-    bulk_close();
+    close_stream(fd);
+    close(fd);
     return 0;
 }
 
@@ -912,10 +893,10 @@ static int usb_start(void) {
     int idle = 0;
     if (!atomic_compare_exchange_strong(&g_usb_running, &idle, 1)) {
         if (atomic_load(&g_usb_handback)) {
-            vlog("usb: the interface is being given back: the next PC gets it");
+            vlog("usb: the link stream's PC has left: the next PC gets it");
             atomic_store(&g_usb_again, 1);
         } else {
-            vlog("usb: this bridge already serves the USB video interface");
+            vlog("usb: this bridge already offers the link stream");
         }
         return 0;
     }
@@ -1260,6 +1241,8 @@ static int run(const net_link_t *first_link, int usb_first) {
     memset(&n, 0, sizeof n);
     n.l.tcp = n.l.udp = -1;
     watch_run_dir();
+    /* StreamOpen can beat the request file's inotify event. Listen before advertising network readiness. */
+    if (first_link) g_sls = tg_stream_listen("screencast");
     if (first_link && net_up(&n, first_link) < 0) return g_exit ? 0 : 1;
     int asked_usb = usb_first, asked_net = 0;
     take_requests(&asked_usb, &asked_net);
@@ -1458,7 +1441,7 @@ int main(int argc, char **argv) {
         return 1;
     }
     vlog("mode %s", net ? (tap ? "network" : "network (asked)") : !tap ? "usb (asked)" : "usb (the network mod has no link to give)");
-    status_put(TG_TONE_AMBER, "Starting…", net ? "Opening the network listener" : "Opening the USB video interface", "Starting", 0, "");
+    status_put(TG_TONE_AMBER, "Starting…", net ? "Opening the network listener" : "Offering the link stream", "Starting", 0, "");
     http_listen();
     int rc = run(net ? &link : NULL, !net);
     return finish(rc);

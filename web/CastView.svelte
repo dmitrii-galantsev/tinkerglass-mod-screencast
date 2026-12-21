@@ -1,7 +1,5 @@
 <script lang="ts">
-  // The H.264 player: over USB the panel starts (or joins) the bridge and reads the video
-  // interface through the panel host; over the network the same stream comes from fetch() with
-  // WebCodecs. H.264 only: the drone's raw NV12 is in Panel.svelte.
+  // The panel host opens the link stream; network viewers use fetch(). Raw NV12 is in Panel.svelte.
   import { onDestroy, onMount } from "svelte";
   import type { PanelClient } from "#tg/panel";
   import CastHealth from "./CastHealth.svelte";
@@ -10,7 +8,7 @@
 
   interface Props {
     client: PanelClient;
-    /** over USB the panel host's video interface and bridge; over the network the bridge's HTTP base, "http://192.168.4.1:47802" */
+    /** The panel host's link stream or the bridge's HTTP base, "http://192.168.4.1:47802". */
     transport: { kind: "usb" } | { kind: "lan"; base: string };
     autostart?: boolean;
     health?: boolean;
@@ -49,7 +47,7 @@
     {#if view.running}
       <button onclick={() => void session?.stop()}>Stop</button>
     {:else if view.ok}
-      <button class="primary" onclick={() => void session?.start()} disabled={view.starting || !view.ok}>{view.starting ? "Starting…" : transport.kind === "lan" ? "Watch" : "Watch over USB"}</button>
+      <button class="primary" onclick={() => void session?.start()} disabled={view.starting || !view.ok}>{view.starting ? "Starting…" : "Watch"}</button>
     {/if}
   </div>
   <canvas bind:this={canvas} class:hidden={!view.running} aria-label="The goggles' video"></canvas>

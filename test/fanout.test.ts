@@ -21,7 +21,7 @@ const SAN = process.env.TG_TEST_SANITIZE;
 before(() => {
   const san = SAN === "thread" ? ["-g", "-fsanitize=thread"] : SAN === "address" ? ["-g", "-fsanitize=address,undefined", "-fno-sanitize-recover=undefined"] : [];
   execFileSync("cc", [...san, "-O1", "-Wall", "-Wextra", "-Werror", "-std=gnu11", "-pthread",
-    "-I", resolve(HERE, "../bridge"), "-I", resolve(HERE, "../gen"), "-I", join(ROOT, "device/lib/usbvideo"), "-I", join(ROOT, "device/sdk"),
+    "-I", resolve(HERE, "../bridge"), "-I", resolve(HERE, "../gen"), "-I", join(ROOT, "device/sdk"),
     "-o", BIN, resolve(HERE, "fanout_test.c")]);
 });
 after(() => rmSync(TMP, { recursive: true, force: true }));

@@ -32,7 +32,7 @@ const STATUS = `tiles=4 cycle=17 selected=2 hop_ms=162
 const JSON_OF_STATUS = `{"tiles":[{"slot":0,"band":"R","ch":1,"mhz":5658,"state":"live","dbm":-52,"age_ms":140},{"slot":1,"band":"R","ch":2,"mhz":5695,"state":"none","dbm":-90,"age_ms":0},{"slot":2,"band":"R","ch":5,"mhz":5806,"state":"stale","dbm":-71,"age_ms":2300},{"slot":3,"band":"R","ch":8,"mhz":5917,"state":"live","dbm":-60,"age_ms":90}],"selected":2}`;
 
 before(() => {
-  const inc = ["-I", resolve(MOD, "bridge"), "-I", resolve(MOD, "gen"), "-I", join(ROOT, "device/lib/usbvideo"), "-I", join(ROOT, "device/sdk")];
+  const inc = ["-I", resolve(MOD, "bridge"), "-I", resolve(MOD, "gen"), "-I", join(ROOT, "device/sdk")];
   const b = resolve(MOD, "bridge");
   execFileSync("cc", ["-O1", "-Wall", "-Wextra", "-Werror", "-std=gnu11", "-pthread", ...inc, "-o", BIN, resolve(HERE, "http_driver.c"),
     join(b, "fanout.c"), join(b, "net.c"), join(b, "net_ask.c"), join(b, "http.c"), join(b, "audience.c"), join(b, "rate.c")], { stdio: "inherit" });
