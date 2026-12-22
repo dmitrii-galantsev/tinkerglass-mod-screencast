@@ -1,7 +1,7 @@
 // A recorded liveview stream (an Annex-B H.264 file, e.g. from `tg screencast --out`) played as
 // the bridge would play it: INFO for the HELO's nonce, FRAM records at a steady rate, a STAT a
-// second, PONG for each PING. For the web app's demo page and the host tests; no goggles.
-import type { Pipe } from "#core/link.ts";
+// second, PONG for each PING. For tests; no goggles, no WebUSB.
+import type { Pipe } from "./cast.ts";
 import { splitAnnexB } from "./h264.ts";
 import { PIXFMT, VERSION } from "./wire.ts";
 

@@ -1,21 +1,25 @@
-// One Screen Cast session, shared by the panel and `tg screencast`: start the bridge through the
-// link and read its link stream, or talk to a bridge over a network pipe.
-import { device, devPath } from "#core/contract.ts";
-import type { ControlLink, Pipe } from "#core/link.ts";
+// One Screen Cast session over any byte pipe (the link stream through the panel host, a
+// network socket, a recording): the wire protocol, health, frames, stop and the start timeouts.
+// No platform imports: the panel host, the CLI and tests supply the pipe.
+import { panelLimits } from "#tg/panel";
 import { accessUnit, type AccessUnit } from "./h264.ts";
 import type { Health } from "./health.ts";
 import { hello, newNonce, PIXFMT, ping, quit, Reader, type Info, type Want } from "./wire.ts";
 
+export interface Pipe {
+  send(data: Uint8Array): Promise<void>;
+  recv(): Promise<Uint8Array>;
+  close(): Promise<void>;
+}
+
 export interface CastOptions {
-  /** over the link: the connection the bridge is launched on */
-  link?: ControlLink | null;
-  /** over the network: a connection to a running bridge */
-  pipe?: Pipe;
+  pipe: Pipe;
+  transport?: "USB" | "network";
+  client?: string;
   want: Want;
   health: Health;
   onFrame: (data: Uint8Array, info: Info, ptsUs: number, au: AccessUnit | null) => void;
   onLog?: (line: string) => void;
-  /** gives up the start: no stream is opened after it */
   signal?: AbortSignal;
 }
 
@@ -31,7 +35,7 @@ export interface Cast {
 /** The bridge answers HELO with INFO within this long; NV12 longer: its INFO waits for the first frame, from
  *  either of two channels it tries in turn. */
 const INFO_MS = 5000;
-const NV12_INFO_MS = 2 * device.liveview_clean.first_frame_ms + 6000;
+const NV12_INFO_MS = 2 * panelLimits.liveviewFirstFrameMs + 6000;
 /** A liveview source that gives no frame within this long is taken as unavailable. */
 const FIRST_FRAME_MS = 4000;
 /** Stopping waits this long for QUIT to go out, and again for the stream to close. */
@@ -40,28 +44,6 @@ const PING_MS = 1000;
 /** A started cast that hears nothing this long has lost its bridge (STAT comes every second): one
  *  that was killed may send no DONE. */
 const SILENT_MS = 4000;
-/** The most the link waits: a running network bridge may take most of it to release its link. */
-const LAUNCH_READY_MS = device.limits.link_ready_max_ms;
-/** The bridge's link stream (tg_stream.h): the mod's id. */
-export const SERVICE = "screencast";
-
-/** Replaces the link stream: the demo page and the host tests play a recorded stream. With `link`,
- *  only for that connection, so real goggles connected later in the same page are not replaced. */
-export const seam: { stream?: () => Promise<Pipe>; link?: ControlLink | null } = {};
-
-const LOG = devPath("run", `screencast/${device.files.bridge_log}`);
-
-/** Start the bridge for the link (a launch request always is; a tap in the menu may serve the network); a refusal
- *  carries the last line of its log (it says why). */
-async function launch(control: ControlLink): Promise<number> {
-  try {
-    return (await control.launch({ entry: "screencast", replace: true, readyTimeoutMs: LAUNCH_READY_MS })).pid;
-  } catch (e) {
-    const log = await control.readWhole(LOG).catch(() => null);
-    const last = log ? new TextDecoder().decode(log).trim().split("\n").pop()?.replace(/^\d+ /, "") : undefined;
-    throw new Error(last ? `${(e as Error).message}: ${last}` : (e as Error).message);
-  }
-}
 
 const CANCELLED = "the start was cancelled";
 
@@ -71,28 +53,6 @@ function cancelledBy(signal?: AbortSignal): Promise<string> {
     if (signal?.aborted) ok(CANCELLED);
     else signal?.addEventListener("abort", () => ok(CANCELLED), { once: true });
   });
-}
-
-/** The stream over the link: the bridge is launched, then its stream opened. A cancel does not wait
- *  for a launch already sent (that bridge, never opened, exits after FIRST_CLIENT_S) or for a
- *  stream being opened (it is closed when it arrives). */
-async function linkStream(link: ControlLink, o: CastOptions, cancelled: Promise<string>): Promise<Pipe> {
-  if (o.signal?.aborted) throw new Error(CANCELLED);
-  const pid = await Promise.race([launch(link), cancelled]);
-  if (typeof pid === "string" || o.signal?.aborted) throw new Error(CANCELLED);
-  o.onLog?.(`bridge started (pid ${pid})`);
-  const fake = seam.stream && (!seam.link || seam.link === link) ? seam.stream : null;
-  const opening = (fake ?? (() => link.openStream(SERVICE, pid)))();
-  const stream = await Promise.race([opening, cancelled]);
-  if (typeof stream === "string") {
-    void opening.then((s) => s.close().catch(() => {}), () => {});
-    throw new Error(CANCELLED);
-  }
-  if (o.signal?.aborted) {
-    void stream.close().catch(() => {});     // not awaited: its StreamClose may wait the link's reply timeout
-    throw new Error(CANCELLED);
-  }
-  return stream;
 }
 
 interface Deadline { expired: Promise<string>; cancel: () => void }
@@ -112,14 +72,17 @@ function signal<T>() {
 }
 
 export async function startCast(o: CastOptions): Promise<Cast> {
-  if (!o.link && !o.pipe) throw new Error("startCast needs a link or a pipe");
-  const where = o.pipe ? "network connection" : "link stream";
+  if (!o.pipe) {
+    const message = "startCast needs a USB device or a pipe";
+    o.health.end(message);
+    throw new Error(message);
+  }
   const cancelled = cancelledBy(o.signal);
+  const video = o.pipe;
   // a start that fails before the session ends the health it was given: the panel shows why, not "connecting"
   const startFailed = (e: unknown) => { o.health.end(e instanceof Error ? e.message : String(e)); return e; };
-  const video = o.pipe ?? await linkStream(o.link!, o, cancelled).catch((e) => { throw startFailed(e); });
   if (o.signal?.aborted) {
-    void video.close().catch(() => {});      // closed, but not waited for (as in linkStream)
+    await video.close().catch(() => {});
     throw startFailed(new Error(CANCELLED));
   }
   const h = o.health;
@@ -134,10 +97,12 @@ export async function startCast(o: CastOptions): Promise<Cast> {
   // sends go out in order
   let tail: Promise<void> = Promise.resolve();
   let heard = performance.now();
-  const transport = o.pipe ? "network" : "link";
+  const transport = o.transport ?? "USB";
   // a transport failure or a silent bridge after the start ends the cast as failed and releases the transport
   const lost = (why: string) => { if (running) { failed = true; void stop(why); } };
-  const send = (b: Uint8Array) => (tail = tail.then(() => video.send(b)).catch((e) => lost(`${transport}: ${(e as Error).message}`)));
+  const send = (b: Uint8Array) => {
+    tail = tail.then(() => video.send(b)).catch((e) => lost(`${transport}: ${(e as Error).message}`));
+  };
   const pinger = setInterval(() => {
     if (info && performance.now() - heard > SILENT_MS) lost(`the Screen Cast bridge sent nothing for ${SILENT_MS / 1000} s`);
     else send(ping(performance.now() * 1000));
@@ -148,7 +113,7 @@ export async function startCast(o: CastOptions): Promise<Cast> {
   const stop = (why = "stopped") => stopping ??= (async () => {
     running = false;
     clearInterval(pinger);
-    // only once answered: a bridge that has not answered has nothing to quit
+    // A bridge that has not answered has nothing to quit.
     if (info) send(quit());
     // the bridge may be gone or not reading: QUIT and the close are best-effort, bounded
     await Promise.race([tail, deadline(STOP_WAIT_MS, "").expired]);
@@ -157,7 +122,7 @@ export async function startCast(o: CastOptions): Promise<Cast> {
     ended.resolve(why);
   })();
 
-  (async () => {
+  void (async () => {
     try {
       while (running) {
         const chunk = await video.recv();
@@ -194,7 +159,7 @@ export async function startCast(o: CastOptions): Promise<Cast> {
 
   send(ping(performance.now() * 1000));
   send(hello(nonce, o.want));
-  const first = await until(gotInfo.promise, deadline(o.want.format === "nv12" ? NV12_INFO_MS : INFO_MS, `the Screen Cast bridge did not answer on the ${where}`));
+  const first = await until(gotInfo.promise, deadline(o.want.format === "nv12" ? NV12_INFO_MS : INFO_MS, `the Screen Cast bridge did not answer on the ${transport === "USB" ? "link stream" : "network connection"}`));
   // INFO then DONE is a refusal for any format: a frame, or the end, decides
   await until(gotFrame.promise, deadline(FIRST_FRAME_MS, `no frame within ${FIRST_FRAME_MS / 1000} s`));
   if (reader.skipped) o.onLog?.(`skipped ${reader.skipped} bytes of an earlier session`);

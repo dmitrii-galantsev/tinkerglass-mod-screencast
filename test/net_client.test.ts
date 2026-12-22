@@ -13,7 +13,7 @@ import type { Pipe } from "../../../host/core/src/link.ts";
 import { broadcastAddresses, parseReply, sweepAddresses } from "../../../host/cli/src/discover.ts";
 import { parseEndpoint } from "../../../host/cli/src/screencast.ts";
 import { device } from "../../../host/core/src/contract.ts";
-import { DEFAULTS, portError } from "../web/settings.ts";
+import { DEFAULTS, portError, portValue } from "../web/settings.ts";
 import { startCast, type CastOptions } from "../web/cast.ts";
 import { Health } from "../web/health.ts";
 import { PIXFMT, VERSION } from "../web/wire.ts";
@@ -77,8 +77,7 @@ function options(pipe: Pipe, frames: Frame[], want = 0): CastOptions & { enough:
   const enough = new Promise<void>((ok) => { resolve = ok; });
   if (want === 0) resolve();
   return {
-    pipe, health: new Health(false), want: { format: "h264" }, enough,
-    link: { launch: async () => { throw new Error("a pipe session must not launch the bridge"); } } as unknown as CastOptions["link"],
+    pipe, transport: "network", health: new Health(false), want: { format: "h264" }, enough,
     onFrame: (d, _i, _p, au) => { frames.push({ key: !!au?.key, size: d.length }); if (frames.length >= want) resolve(); },
   };
 }
@@ -161,8 +160,10 @@ test("a bridge refusing in network mode fails the start with its reason", async 
   assert.ok(pipe.closed);
 });
 
-test("startCast needs a link or a pipe", async () => {
-  await assert.rejects(startCast({ ...options(fakeBridge(() => [], 8), []), pipe: undefined, link: undefined }), /a link or a pipe/);
+test("startCast needs a USB device or a pipe", async () => {
+  const malformed = options(fakeBridge(() => [], 8), []);
+  Reflect.deleteProperty(malformed, "pipe");
+  await assert.rejects(startCast(malformed), /USB device or a pipe/);
 });
 
 test("CLI/manifest port defaults match the device listeners", () => {
@@ -215,4 +216,9 @@ test("the sweep asks every other host of networks up to /22, nearest first", () 
 test("a port setting is saved only when it is one", () => {
   for (const ok of ["1", "47800", "65535"]) assert.equal(portError(ok), null, ok);
   for (const bad of ["", "0", "65536", "080", "47800 ", "-1", "4e4", "port"]) assert.ok(portError(bad), bad);
+  assert.equal(portValue("47802"), "47802");
+  assert.equal(portValue(" 47802 "), "47802");
+  assert.equal(portValue(47802), null);
+  assert.equal(portValue("0"), null);
+  assert.equal(portValue(undefined), null);
 });

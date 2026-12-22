@@ -1,61 +1,73 @@
 <script lang="ts">
-  // Screen Cast panel: the goggles' liveview or the drone's camera on this page, over a link
-  // stream. The bridge is started through the control link, then the panel opens its stream.
   import { onDestroy, onMount } from "svelte";
-  import type { PanelClient } from "#tg/panel";
-  import Listeners from "./Listeners.svelte";
-  import { startCast, type Cast } from "./panel-cast.ts";
-  import type { AccessUnit } from "./h264.ts";
+  import type { PanelClient, PanelStatus } from "#tg/panel";
   import CastHealth from "./CastHealth.svelte";
+  import CastView from "./CastView.svelte";
+  import Listeners from "./Listeners.svelte";
+  import { requestBridge, startPanelCast } from "./panel-cast.ts";
+  import type { Cast } from "./cast.ts";
+  import { portValue } from "./settings.ts";
   import { Health, type Snapshot } from "./health.ts";
-  import { canDecodeH264, H264_UNSUPPORTED, H264Player } from "./player.ts";
   import { nv12Size, nv12ToRgba } from "./nv12.ts";
   import { PIXFMT, type Format, type Info } from "./wire.ts";
 
   let { client }: { client: PanelClient } = $props();
-  const FORMAT_KEY = "tinkerglass.screencast.format";
+  const remote = document.documentElement.dataset.remote === "true";
   const FORMATS: Format[] = ["h264", "nv12"];
-  const h264Ok = canDecodeH264();
-  // storage a browser policy blocks throws on access: the panel then starts with the default format
-  const saved = (() => { try { return localStorage.getItem(FORMAT_KEY) as Format | null; } catch { return null; } })();
 
+  let status = $state<PanelStatus | null>(null);
+  let applied = $state(false);
+  let format = $state<Format>("h264");
   let scale = $state<1 | 2 | 4>(2);
   let fps = $state(30);
-  let format = $state<Format>(saved && FORMATS.includes(saved) ? saved : "h264");
   let cast = $state<Cast | null>(null);
   let info = $state<Info | null>(null);
   let starting = $state(false);
   let note = $state("");
+  let error = $state("");
+  let networkBusy = $state(false);
   let canvas: HTMLCanvasElement | undefined = $state();
   const health = new Health(true);
   let snap = $state<Snapshot | null>(null);
   let tick: ReturnType<typeof setInterval> | undefined;
 
+  let address = $state("192.168.4.1");
+  let lanPort = $state("47802");
+  let watching = $state<string | null>(null);
+
   let destroyed = false;
   let pending: AbortController | null = null;
   let decoding = false;
-  let player: H264Player | null = null;
 
-  const newPlayer = () => new H264Player(canvas!, (why) => { note = why; }, {
-    shown: (ptsUs) => health.shown(ptsUs),
-    skipped: () => health.skipped(),
+  const httpPortValue = $derived(portValue(client.manifest.config?.http_port?.default) ?? "47802");
+
+  function refresh() { snap = health.snapshot(); }
+
+  async function readStatus() {
+    try { status = await client.status(); } catch (e) { error = e instanceof Error ? e.message : String(e); }
+  }
+
+  onMount(() => {
+    tick = setInterval(() => { if (snap) refresh(); }, 250);
+    void readStatus();
+    void (async () => {
+      try {
+        const savedFormat = await client.getPreference("format");
+        if (savedFormat && FORMATS.includes(savedFormat as Format)) format = savedFormat as Format;
+        const savedAddress = await client.getPreference("address");
+        if (savedAddress) address = savedAddress;
+        const savedPort = await client.getPreference("http_port");
+        const config: Record<string, string> = await client.getConfig().catch(() => ({}));
+        lanPort = portValue(savedPort) ?? portValue(config.http_port) ?? httpPortValue;
+      } catch { /* defaults */ }
+      if (!destroyed) applied = true;
+    })();
   });
-
-  function refresh() {
-    if (player) health.decodeQueue(player.queue);
-    snap = health.snapshot();
-  }
-  onMount(() => { tick = setInterval(() => { if (snap) refresh(); }, 250); });
-
-  function frame(data: Uint8Array, i: Info, ptsUs: number, au: AccessUnit | null) {
-    if (i.pixfmt !== PIXFMT.H264 || !au) { void draw(data, i, ptsUs); return; }
-    void player?.push(data, ptsUs, au);
-  }
 
   async function draw(data: Uint8Array, i: Info, ptsUs: number) {
     const ctx = canvas?.getContext("2d");
     if (!canvas || !ctx) return;
-    if (decoding) { health.skipped(); return; }          // a frame that comes while one decodes is dropped
+    if (decoding) { health.skipped(); return; }
     decoding = true;
     try {
       if (canvas.width !== i.w || canvas.height !== i.h) { canvas.width = i.w; canvas.height = i.h; }
@@ -71,92 +83,194 @@
     }
   }
 
-  async function start() {
+  function pick(f: Format) {
+    format = f;
+    void client.setPreference("format", f).catch(() => {});
+  }
+
+  async function startNv12() {
     note = "";
-    if (format === "h264" && !h264Ok) { note = H264_UNSUPPORTED; return; }
+    error = "";
     starting = true;
     health.reset();
     refresh();
     pending = new AbortController();
     try {
-      if (format === "h264" && canvas) player = newPlayer();
-      const started = await startCast({
-        client, health,
-        want: format === "h264" ? { format } : { format, scale, fps },
-        onFrame: frame,
+      const started = await startPanelCast({
+        client, health, want: { format: "nv12", scale, fps },
+        onFrame: (data, i, ptsUs) => { if (i.pixfmt === PIXFMT.NV12) void draw(data, i, ptsUs); },
         onLog: (l) => console.info(`screencast: ${l}`),
         signal: pending.signal,
       });
-      if (destroyed) { await started.stop("page left"); return; }      // the panel went away while starting
+      if (destroyed) { await started.stop("page left"); return; }
       cast = started;
-      info = cast.info;
-      cast.ended.then((why) => { note = `ended: ${why}`; cast = null; info = null; player?.close(); player = null; refresh(); });
+      info = started.info;
+      void started.ended.then((why) => { note = `ended: ${why}`; cast = null; info = null; refresh(); });
     } catch (e) {
-      player?.close();
-      player = null;
-      note = e instanceof Error ? e.message : String(e);
+      error = e instanceof Error ? e.message : String(e);
       refresh();
     } finally {
       starting = false;
       pending = null;
     }
   }
-  const stop = () => cast?.stop("stopped");
-  const pick = (f: Format) => { format = f; try { localStorage.setItem(FORMAT_KEY, f); } catch { /* not kept */ } };
-  onDestroy(() => { destroyed = true; clearInterval(tick); pending?.abort(); void cast?.stop("page left"); player?.close(); });
+
+  const stopNv12 = () => cast?.stop("stopped");
+
+  async function serveNetwork() {
+    networkBusy = true;
+    error = "";
+    note = "";
+    try {
+      const r = await client.launch(0, ["--network"], { replace: false });
+      if (r.alreadyRunning) await requestBridge(client, "net", (l) => console.info(`screencast: ${l}`));
+      note = "Asked the goggles to serve the cast on the network link.";
+    } catch (e) { error = e instanceof Error ? e.message : String(e); }
+    finally { networkBusy = false; }
+  }
+
+  function watchNetwork() {
+    const addr = address.trim();
+    if (!addr) { error = "Enter the goggles' address"; return; }
+    const port = lanPort.trim();
+    if (!/^[1-9]\d{0,4}$/.test(port) || Number(port) > 65535) { error = "The web page port must be 1 to 65535"; return; }
+    error = "";
+    note = "";
+    watching = `http://${addr}:${port}`;
+    void client.setPreference("address", addr).catch(() => {});
+    void client.setPreference("http_port", port).catch(() => {});
+  }
+
+  function stopWatching() { watching = null; }
+
+  onDestroy(() => {
+    destroyed = true;
+    clearInterval(tick);
+    pending?.abort();
+    void cast?.stop("page left");
+    void client.close();
+  });
 </script>
 
-<div class="stack tight">
-  <p class="small muted">
-    {#if format === "h264"}The goggles' own H.264 liveview: the drone's video with the OSD, as the phone app gets it.{:else}The drone's own camera picture, without OSD or menus, as raw frames (USB 2.0 carries 720×540 at about 28 fps or the full 1440×1080 at about 10).{/if}
-  </p>
-  {#if !cast}
-    <div class="row small">
-      {#if format !== "h264"}
-      <label>Size
-        <select bind:value={scale} disabled={starting}>
-          <option value={1}>1440×1080 (full)</option>
-          <option value={2}>720×540</option>
-          <option value={4}>360×270</option>
-        </select>
-      </label>
-      <label>fps
-        <select bind:value={fps} disabled={starting}>
-          {#each [5, 10, 15, 20, 30] as f (f)}<option value={f}>{f}</option>{/each}
-        </select>
-      </label>
-      {/if}
-      <label>Format
-        <select value={format} onchange={(e) => pick(e.currentTarget.value as Format)} disabled={starting}>
-          <option value="h264">H.264 liveview (drone video + OSD)</option>
-          <option value="nv12">Drone camera (no OSD, raw)</option>
-        </select>
-      </label>
-    </div>
-    <div><button class="primary" onclick={start} disabled={starting}>{starting ? "Starting…" : "Start"}</button></div>
-    <p class="small muted">If the goggles are in DJI USB mode, use “Switch for PC apps” above before starting.</p>
+{#if remote}
+  <div class="stack tight">
+    {#if error}<p class="small err" role="alert">{error}</p>{/if}
+    {#if !status}
+      {#if !error}<p role="status">Checking the link…</p>{/if}
+    {:else if !status.running}
+      <p class="small muted">Start the mods to watch Screen Cast.</p>
+    {:else}
+      <CastView {client} transport={{ kind: "usb" }} />
+    {/if}
+  </div>
+{:else}
+<div class="stack">
+  <header class="stack tight">
+    <span class="eyebrow">Screen Cast</span>
+    <h3>Watch the cast</h3>
+    <p class="small muted">Watch over the tinkerglass link (USB or ADB), or switch on Network and watch over Wi-Fi.</p>
+  </header>
+
+  {#if error}<p class="small err" role="alert">{error}</p>{/if}
+  {#if note}<p class="small muted">{note}</p>{/if}
+
+  {#if status && !status.running}
+    <p class="small muted">Start the mods to watch Screen Cast.</p>
   {:else}
-    <div class="row">
-      <button onclick={stop}>Stop</button>
-      {#if info && info.pixfmt !== PIXFMT.H264}<span class="small mono">{info.fps} fps asked</span>{/if}
+    <section class="stack tight" aria-labelledby="screencast-usb">
+      <h4 id="screencast-usb">USB or ADB</h4>
+      <div class="row small">
+        {#if format !== "h264"}
+          <label>Size
+            <select bind:value={scale} disabled={starting || !!cast}>
+              <option value={1}>1440×1080 (full)</option>
+              <option value={2}>720×540</option>
+              <option value={4}>360×270</option>
+            </select>
+          </label>
+          <label>fps
+            <select bind:value={fps} disabled={starting || !!cast}>
+              {#each [5, 10, 15, 20, 30] as f (f)}<option value={f}>{f}</option>{/each}
+            </select>
+          </label>
+        {/if}
+        <label>Format
+          <select value={format} onchange={(e) => pick(e.currentTarget.value as Format)} disabled={starting || !!cast}>
+            <option value="h264">H.264 liveview (drone video + OSD)</option>
+            <option value="nv12">Drone camera (no OSD, raw)</option>
+          </select>
+        </label>
+      </div>
+      <p class="small muted">
+        {#if format === "h264"}The goggles' own H.264 liveview: the drone's video with the OSD, as the phone app gets it.{:else}The drone's own camera picture, without OSD or menus, as raw frames (USB 2.0 carries 720×540 at about 28 fps or the full 1440×1080 at about 10).{/if}
+      </p>
+      {#if format === "h264"}
+        {#if applied}
+          <CastView {client} transport={{ kind: "usb" }} health />
+        {/if}
+        <p class="small muted">
+          The encoder is DJI's (H.264 High, 20 Mbit/s cap, a key frame every 30 frames) and runs for the phone app whether or not anyone
+          watches. Nothing outside the media service can change its bitrate, key-frame interval or size, so this panel has no controls for them.
+        </p>
+      {:else}
+        {#if !cast}
+          <div><button class="primary" onclick={startNv12} disabled={starting}>{starting ? "Starting…" : "Start"}</button></div>
+        {:else}
+          <div class="row">
+            <button onclick={stopNv12}>Stop</button>
+            {#if info}<span class="small mono">{info.fps} fps asked</span>{/if}
+          </div>
+        {/if}
+        {#if snap}<CastHealth {snap} />{/if}
+        <canvas bind:this={canvas} class:hidden={!cast} aria-label="The goggles' video"></canvas>
+      {/if}
+    </section>
+  {/if}
+
+  <section class="stack tight" aria-labelledby="screencast-net">
+    <h4 id="screencast-net">Network</h4>
+    <p class="small muted">The Network mod's link must be up (More > tinkerglass > Mods > Network). The stream has no password: anyone on that network can watch it.</p>
+    <div class="row small">
+      <label>Address
+        <input type="text" inputmode="decimal" value={address} disabled={networkBusy || !!watching}
+          oninput={(e) => { address = e.currentTarget.value; }} />
+      </label>
+      <label>Page port
+        <input type="text" inputmode="numeric" value={lanPort} disabled={networkBusy || !!watching}
+          oninput={(e) => { lanPort = e.currentTarget.value; }} />
+      </label>
+      {#if watching}
+        <button onclick={stopWatching}>Close the player</button>
+      {:else}
+        <button class="primary" onclick={watchNetwork}>Watch on the network</button>
+      {/if}
     </div>
-  {/if}
-  {#if format === "h264"}
-    <p class="small muted">
-      The encoder is DJI's (H.264 High, 20 Mbit/s cap, a key frame every 30 frames) and runs for the phone app whether or not anyone
-      watches. Nothing outside the media service can change its bitrate, key-frame interval or size, so this panel has no controls for them.
-    </p>
-  {/if}
-  {#if snap}<CastHealth {snap} />{/if}
-  <canvas bind:this={canvas} class:hidden={!cast} aria-label="The goggles' video"></canvas>
-  {#if format === "h264" && !h264Ok && !cast}<div class="small muted">{H264_UNSUPPORTED}</div>{/if}
-  {#if note}<div class="small muted" role="status">{note}</div>{/if}
+    {#if watching}
+      {#key watching}
+        <CastView {client} transport={{ kind: "lan", base: watching }} health />
+      {/key}
+      <p class="small muted">Open the phone viewer page: <a href={watching + "/"} target="_blank" rel="noopener noreferrer">{watching}/</a></p>
+    {:else}
+      <div class="row">
+        <button onclick={serveNetwork} disabled={networkBusy}>{networkBusy ? "Starting…" : "Serve on the network"}</button>
+      </div>
+    {/if}
+    <p class="small muted">For a stream in a PC player over the network: <code>tg screencast --serve</code>, then <code>tg screencast --discover</code> or <code>--host={address.trim() || "192.168.4.1"}</code>.</p>
+  </section>
+
+  <Listeners {client} />
 </div>
-<Listeners {client} />
+{/if}
 
 <style>
+  .stack { gap: 12px; min-width: 0; }
   .tight { gap: 8px; }
+  h3 { margin: 0; }
+  h4 { margin: 0; font-size: 15px; }
+  .eyebrow { text-transform: uppercase; letter-spacing: 0.08em; font-size: 11px; opacity: 0.7; }
   label { display: inline-flex; gap: 6px; align-items: center; }
+  input { min-width: 0; width: 9rem; }
   .hidden { display: none; }
   canvas { max-width: 100%; height: auto; border: 1px solid var(--line, #333); border-radius: 6px; background: #000; }
+  .err { color: var(--bad, #c33); }
 </style>
