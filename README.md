@@ -320,7 +320,7 @@ viewers, Mbit/s and its latency estimate (from the frames' stamps and `/api/ping
 refuses the stream's level 5.2 gets it as 4.2.
 
 - **Build**: the page is generated: edit `web/viewer/` (`main.ts`, `page.html`, ...), then
-  `./tg dev viewer --dir=<mod checkout>` (esbuild from `node_modules`) and commit the new `assets/viewer.html`.
+  `tg dev viewer --dir=<mod checkout>` (esbuild from `node_modules`) and commit the new `assets/viewer.html`.
   `test/viewer-asset.test.ts` fails when the committed file is stale or over
   `viewer.bytes` in `contract.json`.
 - **Without goggles**: `test/viewer_server.ts` speaks the bridge's endpoints from the clip in
