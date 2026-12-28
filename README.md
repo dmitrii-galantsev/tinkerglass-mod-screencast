@@ -254,7 +254,7 @@ at 640x480 (4:3) or 640x360 (16:9), as baseline JPEG frames (`bridge/jpeg.c`; IN
   viewers join a source (liveview, drone, analog) and get its encoder's format; `/api/cast`'s `picture`
   says which. Every frame of it is encoded and the encoder holds rate.c's bitrate, which follows the
   links as for JPEG; a key frame every half second bounds what a lost frame costs, since a viewer whose
-  socket is full drops the frame and resumes at the next key frame (as the liveview's viewers do, at the
+  socket stays full for 250 ms (`cast_net.h264_wait_ms`; until then its frames wait) drops the frame and resumes at the next key frame (as the liveview's viewers do, at the
   liveview's one a second). In the browser it plays like the liveview: WebCodecs where the page is a
   secure context, else MediaSource with one frame per fragment for pictures up to 1280x720.
   The encoder runs in `screencast_h264hw` (`bridge/venc.c`), which owns the session: when it ends, also

@@ -489,6 +489,17 @@ test("an H.264 viewer on a slow link drops frames, not queues them, and goes on 
   }, { env: { TG_TEST_FRAME_BYTES: "12000", TG_TEST_PERIOD_US: "33333" } });
 });
 
+test("an H.264 viewer whose link stalls for less than h264_wait_ms loses no frame", async () => {
+  // the clip at 200 frames a second fills the socket within the 150 ms its reader stops for, each second
+  await withBridge(async (g) => {
+    const out = execFileSync(SLOW, [String(g.http), "12", "20000", "6", "h264", "5000", "150"], { encoding: "utf8" });
+    const m = /frames=(\d+) dropped=(\d+) age_ms=\d+ holes=(\d+)/.exec(out);
+    assert.ok(m, out);
+    assert.ok(Number(m[1]) > 300, `the stream runs: ${out}`);
+    assert.equal(Number(m[2]), 0, out);
+  }, { env: { TG_TEST_PERIOD_US: "5000" } });
+});
+
 test("a bridge whose only viewers were browsers still leaves without running exit handlers (DJI's library is loaded)", async () => {
   const marker = join(TMP, `atexit-${runs}`);
   await withBridge(async (g) => {

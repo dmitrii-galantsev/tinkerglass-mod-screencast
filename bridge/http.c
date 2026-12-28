@@ -466,7 +466,8 @@ static void stream_session(io_t *io, const char *peer, uint32_t nonce, const cha
     io->stall_ms = TG_JPEG_WRITE_STALL_MS;
     /* JPEG frames stand alone: a viewer always gets the newest, and one that asked for fewer frames than
      * the source makes (another viewer asked for more) gets every second. H.264 frames need the ones
-     * before: a frame dropped for a full socket sends this viewer on to the next key frame. */
+     * before: a frame dropped for a full socket sends this viewer on to the next key frame, about a second
+     * away on the liveview, so a short stall of the link waits in the source's ring first. */
     const int independent = pixfmt == SCREENCAST_PIXFMT_MJPEG;
     int pace = 0;
     if (independent && want_fps && want_fps < fps) pace = want_fps;
@@ -487,12 +488,18 @@ static void stream_session(io_t *io, const char *peer, uint32_t nonce, const cha
     uint64_t paced_us = 0;
     link_watch_t lw = { 0, { 0, 0, 0 } };
     rtt_watch_init(&lw.rtt);
+    uint64_t room_us = now_us();
     while (!stopping()) {
         link_watch(&lw, io->fd);
         cast_counters(v, &cnt);
         struct pollfd pf = { io->fd, POLLOUT, 0 };
         const int writable = poll(&pf, 1, 0) > 0;
         if (writable && io_stat(io, &acc, &cnt) < 0) { end = "the viewer stopped reading"; break; }
+        if (writable) room_us = now_us();
+        else if (!independent && now_us() - room_us < TG_CAST_NET_H264_WAIT_MS * 1000u) {
+            (void)poll(&pf, 1, 20);
+            continue;
+        }
         cast_frame *f = NULL;
         if (independent) cast_skip_to_latest(v);
         int r = cast_next(v, &f, 20);

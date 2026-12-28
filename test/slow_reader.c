@@ -4,7 +4,8 @@
  * age of the frames that arrived in the last second (now - pts; same CLOCK_MONOTONIC as the bridge on
  * one host), and for H.264 the frames after a hole (pts more than PERIOD_US * 1.5 apart) that were not
  * key frames.
- *   slow_reader PORT NONCE KBPS SECONDS [SRC [PERIOD_US]] */
+ * With STALL_MS it stops reading that long once a second, as a link that hiccups.
+ *   slow_reader PORT NONCE KBPS SECONDS [SRC [PERIOD_US [STALL_MS]]] */
 #define _GNU_SOURCE
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -37,6 +38,7 @@ int main(int argc, char **argv) {
     char req[200];
     const char *src = argc > 5 ? argv[5] : "analog";
     const uint64_t period = argc > 6 ? strtoull(argv[6], NULL, 10) : 33333;
+    const uint64_t stall = argc > 7 ? strtoull(argv[7], NULL, 10) * 1000u : 0;
     int n = snprintf(req, sizeof req, "GET /cast/stream?nonce=%s&src=%s HTTP/1.1\r\nHost: 127.0.0.1:%d\r\n\r\n", argv[2], src, port);
     if (write(fd, req, (size_t)n) != n) return 1;
     static uint8_t buf[1 << 22];
@@ -51,6 +53,7 @@ int main(int argc, char **argv) {
     while (now_us() < end) {
         usleep(5000);
         const uint64_t t = now_us();
+        if ((t - t0) % 1000000u < stall && t - t0 > 1000000u) continue;
         credit += (double)(t - last) * kbps / 8000.0;
         last = t;
         if (credit < 512) continue;
