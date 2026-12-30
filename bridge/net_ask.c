@@ -13,9 +13,10 @@
 
 #include "net_ask.h"
 #include "tg_contract.h"
+#include "tg_screencast_contract.h"
 
 /* `status` takes no lock and changes nothing: one that has not answered within a poll interval is killed */
-#define STATUS_MS TG_NETWORK_HOLD_POLL_MS
+#define STATUS_MS TG_NETWORK_API_HOLD_POLL_MS
 #define OUT_MAX 2048
 /* how long a SIGKILLed child gets to be collected */
 #define KILL_REAP_MS 500
@@ -47,12 +48,12 @@ int conf_value(const char *text, const char *key, char *out, size_t n) {
 
 /* ours, with the network mod's run dir and config instead of Screen Cast's */
 static char **child_env(void) {
-    static char mod[] = "TG_MOD_ID=" TG_NETWORK_MOD;
+    static char mod[] = "TG_MOD_ID=" TG_NETWORK_API_MOD;
     static char run[400], cfg[400];
     const char *root = getenv("TG_RUN_ROOT"), *cf = getenv("TG_CONFIG_FILE");
-    snprintf(run, sizeof run, "TG_RUN_DIR=%s/" TG_NETWORK_MOD, root && *root ? root : TG_PATH_RUN);
-    if (cf && *cf && strrchr(cf, '/')) snprintf(cfg, sizeof cfg, "TG_CONFIG_FILE=%.*s/" TG_NETWORK_MOD ".conf", (int)(strrchr(cf, '/') - cf), cf);
-    else snprintf(cfg, sizeof cfg, "TG_CONFIG_FILE=%s/" TG_NETWORK_MOD ".conf", TG_PATH_CONFIG);
+    snprintf(run, sizeof run, "TG_RUN_DIR=%s/" TG_NETWORK_API_MOD, root && *root ? root : TG_PATH_RUN);
+    if (cf && *cf && strrchr(cf, '/')) snprintf(cfg, sizeof cfg, "TG_CONFIG_FILE=%.*s/" TG_NETWORK_API_CONFIG, (int)(strrchr(cf, '/') - cf), cf);
+    else snprintf(cfg, sizeof cfg, "TG_CONFIG_FILE=%s/" TG_NETWORK_API_CONFIG, TG_PATH_CONFIG);
     int n = 0;
     while (environ[n]) n++;
     char **env = calloc((size_t)n + 4, sizeof *env);
@@ -69,7 +70,7 @@ static char **child_env(void) {
 
 static pid_t spawn_status(int pfd[2]) {
     const char *override = getenv("TG_NETWORK_BIN");
-    const char *path = override && *override ? override : TG_PATH_CURRENT "/" TG_NETWORK_BIN;
+    const char *path = override && *override ? override : TG_PATH_CURRENT "/" TG_NETWORK_API_BIN;
     char **env = child_env();
     if (!env || pipe2(pfd, O_CLOEXEC) < 0) {
         free(env);
@@ -163,7 +164,7 @@ static int read_status(const volatile sig_atomic_t *stop, char *out, size_t n) {
 int net_current(const volatile sig_atomic_t *stop, net_link_t *link) {
     char out[OUT_MAX], v[64];
     memset(link, 0, sizeof *link);
-    long long end = now_ms() + TG_NETWORK_UP_MS;
+    long long end = now_ms() + TG_NETWORK_API_UP_MS;
     for (;;) {
         if (read_status(stop, out, sizeof out) != 0 || *stop || !conf_value(out, "state", v, sizeof v)) return 0;
         if (!strcmp(v, "up")) break;
@@ -174,6 +175,7 @@ int net_current(const volatile sig_atomic_t *stop, net_link_t *link) {
     conf_value(out, "address", link->ip, sizeof link->ip);
     conf_value(out, "link", link->link, sizeof link->link);
     conf_value(out, "mode", link->mode, sizeof link->mode);
+    conf_value(out, "portal", link->portal, sizeof link->portal);
     char pid[16] = "", start[32] = "";
     if (conf_value(out, "pid", pid, sizeof pid) && conf_value(out, "start", start, sizeof start))
         snprintf(link->holder, sizeof link->holder, "%s:%s", pid, start);
