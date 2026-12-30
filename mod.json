@@ -85,6 +85,7 @@
   },
   "assets": [
     "assets/icon.rgba",
+    "assets/viewer.html",
     "LICENSE",
     "NOTICE",
     "THIRD-PARTY-NOTICES"
