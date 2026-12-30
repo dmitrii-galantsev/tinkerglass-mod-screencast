@@ -7,9 +7,11 @@ import { Writable } from "node:stream";
 import { finished } from "node:stream/promises";
 import { device } from "#tg/core/contract.ts";
 import { connectLink, ControlLink, Role, type Pipe } from "#tg/core/link.ts";
+import { connectCliUsb } from "#tg/cli/usblink.ts";
 import { openWindowsLinkPipe } from "#tg/cli/winusb-pipe.ts";
 import { discover, DISCOVERY_PORT, type Endpoint } from "./discover.ts";
-import { startCast, type Cast } from "../web/cast.ts";
+import { startCast } from "./link-cast.ts";
+import type { Cast } from "../web/cast.ts";
 import { Health, healthLine } from "../web/health.ts";
 import { DEFAULTS } from "../web/settings.ts";
 import { PIXFMT, type Info, type Want } from "../web/wire.ts";
@@ -247,6 +249,12 @@ async function goggles(serial?: string): Promise<USBDevice> {
 /** This program's one connection over USB, on the highest free link interface (the web app takes only the first); the
  *  stream goes on it. */
 async function openUsb(serial?: string): Promise<{ link: ControlLink; close: () => Promise<void> }> {
+  const pair = process.env.TG_GOGGLES;     // tg run --goggles: two pairs can share a serial, so only their saved name tells
+  if (pair && serial === undefined) {
+    const link = await connectCliUsb(CLIENT);
+    if (!link) throw new Error(`no goggles named ${pair} in the tinkerglass USB mode on USB`);
+    return { link, close: () => link.close() };
+  }
   if (process.platform === "win32" && serial === undefined) {     // libusb cannot open one interface of several there
     const pipe = await openWindowsLinkPipe(true);
     if (!pipe) throw new Error("no goggles in the tinkerglass USB mode on USB, or their link is in use");

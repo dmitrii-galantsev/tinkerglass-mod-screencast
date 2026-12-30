@@ -7,8 +7,8 @@
  *
  * Frames arrive on a binder thread through a callback and are released by the library when it
  * returns, so the callback copies the planes out (decimated by the requested scale, and at the
- * requested rate on average) into a small queue; the sender thread takes them from it.
- * The callback never waits for the sender: the queue holds the newest frames only (the contract sets its depth, 1 by default), so the delay stays one frame.
+ * requested rate on average) once, into a frame of the fan-out's ring (fanout.c), which every viewer
+ * sends from. The callback never waits for a viewer.
  */
 #include <errno.h>
 #include <pthread.h>
@@ -18,6 +18,7 @@
 #include <time.h>
 
 #include "bridge.h"
+#include "fanout.h"
 #include "mdc.h"
 #include "tg_contract.h"
 
@@ -34,14 +35,14 @@
 #define FMT_NV12 2
 #define DIM_MAX TG_LIMIT_LIVEVIEW_CLEAN_DIM_MAX
 
+/* g_mu guards the rate slots, the open flag and the generation, and is held while a frame is
+ * published: after drone_close has taken it no callback of that subscription can publish. */
 static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_cv = PTHREAD_COND_INITIALIZER;
-static dframe_t g_q[TG_LIVEVIEW_CLEAN_QUEUE_FRAMES];
-static int g_head, g_count;
-static int g_open, g_dead, g_scale = 1;
-static unsigned g_gen;                  /* the subscription: a frame of an earlier one never queues */
+static int g_open, g_scale = 1;
+static unsigned g_gen;                  /* the subscription: a frame of an earlier one never publishes */
 static uint64_t g_period_us, g_next_us;
-static unsigned long g_dropped, g_callbacks, g_bad;
+static unsigned long g_dropped, g_callbacks, g_bad, g_kept;
 static int g_described;
 static void *g_svc, *g_rx;
 
@@ -58,12 +59,12 @@ static void on_buffer(void *attr, void *buf, int flag, void *ctx) {
     uint32_t fmt = rd32(fb + FB_FORMAT), w = rd32(fb + FB_W), h = rd32(fb + FB_H), st = rd32(fb + FB_STRIDE),
              uvs = rd32(fb + FB_UV_STRIDE), uvo = rd32(fb + FB_UV_OFF), planes = rd32(fb + FB_PLANES);
     uint64_t mh = rd64(fb + FB_MEM_HANDLE);
+    pthread_mutex_lock(&g_mu);
     const uint32_t s = (uint32_t)g_scale;
     /* A consistent NV12 layout and a frame within our buffers. Whether the planes fit the mapping
      * is not checked: duss_hal_mem_map gives no length, so the decoder's descriptor is trusted. */
     int bad = fmt != FMT_NV12 || w < 2 * s || h < 2 * s || w > DIM_MAX || h > DIM_MAX || (w | h) & 1 || st < w ||
               uvs < w || uvo < (uint64_t)st * h || (size_t)w * h * 3 / 2 > TG_LIVEVIEW_CLEAN_FRAME_MAX;
-    pthread_mutex_lock(&g_mu);
     g_callbacks++;
     int keep = g_open && !bad;
     if (g_open && bad) g_bad++;
@@ -88,12 +89,14 @@ static void on_buffer(void *attr, void *buf, int flag, void *ctx) {
         vlog("drone: first frame format %u, %ux%u, stride %u, uv stride %u, uv offset %u, %u planes", fmt, w, h, st, uvs, uvo, planes);
     if (!keep) return;
     const uint32_t ow = w / s & ~1u, oh = h / s & ~1u;
-    uint8_t *va = NULL, *out = NULL;
+    uint8_t *va = NULL;
+    cast_frame *out = NULL;
     int mapped = mdc.mem_map(mh, (void **)&va) == 0 && va;
-    if (mapped) out = malloc((size_t)ow * oh * 3 / 2);
+    if (mapped) out = cast_frame_new((size_t)ow * oh * 3 / 2);
     if (out) {
-        /* the frame memory is uncached: read each wanted row with one bulk copy, then pick from the copy */
-        uint8_t row[DIM_MAX], *d = out;
+        /* the one copy out of the frame memory, which is uncached: read each wanted row with one
+         * bulk copy, then pick from the copy */
+        uint8_t row[DIM_MAX], *d = out->data;
         for (uint32_t y = 0; y < oh; y++, d += ow) {
             if (s == 1) { memcpy(d, va + (size_t)y * st, ow); continue; }
             memcpy(row, va + (size_t)y * s * st, w);
@@ -104,6 +107,10 @@ static void on_buffer(void *attr, void *buf, int flag, void *ctx) {
             memcpy(row, va + uvo + (size_t)y * s * uvs, w);
             for (uint32_t x = 0; x < ow; x += 2) memcpy(d + x, row + (size_t)x * s, 2);
         }
+        out->pts_us = arrived;
+        out->key = 1;
+        out->w = (int)ow;
+        out->h = (int)oh;
     }
     if (mapped) mdc.mem_unmap(mh);
     pthread_mutex_lock(&g_mu);
@@ -112,20 +119,14 @@ static void on_buffer(void *attr, void *buf, int flag, void *ctx) {
         pthread_mutex_unlock(&g_mu);
         return;
     }
-    if (!g_open || gen != g_gen) {
-        pthread_mutex_unlock(&g_mu);
-        free(out);
-        return;
+    if (g_open && gen == g_gen) {
+        g_kept++;
+        cast_publish(out);
+        out = NULL;
+        pthread_cond_broadcast(&g_cv);
     }
-    if (g_count == TG_LIVEVIEW_CLEAN_QUEUE_FRAMES) {    /* the PC is behind: the oldest goes */
-        free(g_q[g_head].data);
-        g_head = (g_head + 1) % TG_LIVEVIEW_CLEAN_QUEUE_FRAMES;
-        g_count--;
-        g_dropped++;
-    }
-    g_q[(g_head + g_count++) % TG_LIVEVIEW_CLEAN_QUEUE_FRAMES] = (dframe_t){ out, (size_t)ow * oh * 3 / 2, (int)ow, (int)oh, arrived };
-    pthread_cond_signal(&g_cv);
     pthread_mutex_unlock(&g_mu);
+    cast_unref(out);
 }
 
 static void on_channel_changed(void *attr, void *chan, void *ctx) {
@@ -136,24 +137,16 @@ static void on_channel_changed(void *attr, void *chan, void *ctx) {
 static void on_status(int status, void *user) {
     (void)user;
     if (status != 1) return;            /* 1: the service died */
-    pthread_mutex_lock(&g_mu);
-    g_dead = 1;
-    pthread_cond_broadcast(&g_cv);
-    pthread_mutex_unlock(&g_mu);
+    cast_source_died("drone: the media data service died");
 }
 
-static void flush_locked(void) {
-    for (; g_count; g_count--, g_head = (g_head + 1) % TG_LIVEVIEW_CLEAN_QUEUE_FRAMES) free(g_q[g_head].data);
-}
-
-/* After this no frame of the released subscription is queued, and none is left in the queue: a
- * callback still running then carries the old generation. */
+/* After this no frame of the released subscription is published: a callback still running then
+ * carries the old generation. */
 static void detach(void) {
     if (g_rx) mdc.receiver_release(g_rx);
     g_rx = NULL;
     pthread_mutex_lock(&g_mu);
     g_gen++;
-    flush_locked();
     pthread_mutex_unlock(&g_mu);
 }
 
@@ -193,7 +186,8 @@ static int attach(const char *name, int id, char *why, size_t n) {
 static int wait_first(int ms) {
     uint64_t end = now_us() + (uint64_t)ms * 1000u;
     pthread_mutex_lock(&g_mu);
-    while (!g_count && !g_dead && !stopping()) {
+    unsigned long kept0 = g_kept;
+    while (g_kept == kept0 && !stopping()) {
         uint64_t t = now_us();
         if (t >= end) break;
         uint64_t step = end - t < 100000u ? end - t : 100000u;
@@ -203,7 +197,7 @@ static int wait_first(int ms) {
         while (ts.tv_nsec >= 1000000000L) { ts.tv_nsec -= 1000000000L; ts.tv_sec++; }
         pthread_cond_timedwait(&g_cv, &g_mu, &ts);
     }
-    int r = g_count;
+    int r = g_kept != kept0;
     pthread_mutex_unlock(&g_mu);
     return r;
 }
@@ -212,9 +206,7 @@ int drone_open(int scale, int fps, char *why, size_t n) {
     char r[160];
     if (mdc_load(r, sizeof r) < 0) { snprintf(why, n, "drone: %s", r); return -1; }
     pthread_mutex_lock(&g_mu);
-    g_head = g_count = 0;
-    g_dead = 0;
-    g_dropped = g_callbacks = g_bad = 0;
+    g_dropped = g_callbacks = g_bad = g_kept = 0;
     g_described = 0;
     g_scale = scale;
     g_period_us = period_us(fps);
@@ -247,32 +239,11 @@ int drone_open(int scale, int fps, char *why, size_t n) {
     return -1;
 }
 
-int drone_next(dframe_t *out, int ms) {
-    struct timespec ts;
-    clock_gettime(CLOCK_REALTIME, &ts);
-    ts.tv_sec += ms / 1000;
-    ts.tv_nsec += (long)(ms % 1000) * 1000000L;
-    if (ts.tv_nsec >= 1000000000L) { ts.tv_nsec -= 1000000000L; ts.tv_sec++; }
-    pthread_mutex_lock(&g_mu);
-    while (!g_count && !g_dead) if (pthread_cond_timedwait(&g_cv, &g_mu, &ts) == ETIMEDOUT) break;
-    int r;
-    if (g_count) {
-        *out = g_q[g_head];
-        g_head = (g_head + 1) % TG_LIVEVIEW_CLEAN_QUEUE_FRAMES;
-        g_count--;
-        r = 1;
-    } else {
-        r = g_dead ? -1 : 0;
-    }
-    pthread_mutex_unlock(&g_mu);
-    return r;
-}
-
 void drone_counters(lv_counters_t *c) {
     pthread_mutex_lock(&g_mu);
     c->callbacks = g_callbacks;
     c->dropped = g_dropped + g_bad;
-    c->queue = (unsigned)g_count;
+    c->queue = 0;
     c->t = now_us();
     pthread_mutex_unlock(&g_mu);
 }
@@ -284,7 +255,4 @@ void drone_close(void) {
     detach();
     if (g_svc) mdc.disconnect(g_svc);
     g_svc = NULL;
-    pthread_mutex_lock(&g_mu);
-    flush_locked();
-    pthread_mutex_unlock(&g_mu);
 }

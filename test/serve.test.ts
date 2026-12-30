@@ -10,8 +10,9 @@ function fake(opts: { log: { id: string; text: string }; locked?: boolean; after
   const dev: Device = {
     label: "fake",
     async sh(cmd) {
+      if (cmd.startsWith("[ -e")) return { out: "", code: 1 };
       if (cmd.startsWith("printf")) {
-        const line = /printf '%s\\n' '(.*)' > /.exec(cmd)![1];
+        const line = /printf '%s\n' '?([^'>]*?)'? > /.exec(cmd.replace("\\n", "\n"))![1];
         requests.push(line);
         opts.after(line, state);
         return { out: "", code: 0 };
@@ -55,6 +56,29 @@ test("--serve throws at once the reason a launch appended to the running bridge'
 test("--serve refuses a bridge that chose USB (one that predates --network)", async () => {
   const { dev } = fake({ log: old, after: (_l, s) => { s.log = { id: "13", text: "1 mode usb (asked)\n" }; } });
   await assert.rejects(serveNetwork(dev, () => {}, 2000), /does not know --network/);
+});
+
+const live = { id: "20", text: "1 mode network\n2 listening on 192.168.4.1 TCP 47800\n3 PC connected: a thread for 10.0.0.2\n" };
+
+test("--serve against a running bridge writes a net request, not a launch, and reports where it listens once it does", async () => {
+  const usb = { id: "20", text: "1 mode usb (asked)\n2 waiting for a PC (30 s)\n" };
+  const { dev, requests } = fake({ log: usb, locked: true, after: (_l, s) => { setTimeout(() => { s.log = { id: "20", text: `${usb.text}3 listening on 192.168.4.1 TCP 47800\n` }; }, 300); } });
+  assert.match(await serveNetwork(dev, () => {}, 3000), /192\.168\.4\.1:47800/);
+  assert.deepEqual(requests, ["net"]);
+});
+
+test("--serve against a bridge that already serves the network says where, from its log", async () => {
+  const { dev, requests } = fake({ log: live, locked: true, after: (_l, s) => { s.log = { id: "20", text: `${live.text}4 net: this bridge already serves the network\n` }; } });
+  assert.match(await serveNetwork(dev, () => {}, 3000), /192\.168\.4\.1:47800/);
+  assert.deepEqual(requests, ["net"]);
+});
+
+test("--serve against a running bridge throws the reason it logged when the network has no link, and times out without one", async () => {
+  const usb = { id: "20", text: "1 mode usb (asked)\n" };
+  const { dev } = fake({ log: usb, locked: true, after: (_l, s) => { s.log = { id: "20", text: `${usb.text}2 net: the network mod has no link to give (switch Network on)\n` }; } });
+  await assert.rejects(serveNetwork(dev, () => {}, 2000), /^Error: the network mod has no link to give/);
+  const silent = fake({ log: usb, locked: true, after: () => {} });
+  await assert.rejects(serveNetwork(silent.dev, () => {}, 600), /the running bridge did not start listening/);
 });
 
 test("--stop waits for the bridge's lock to go, and says so when none held it", async () => {

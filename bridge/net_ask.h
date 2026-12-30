@@ -16,6 +16,7 @@ typedef struct {
     char link[16];
     char mode[8];
     char holder[48];            /* "pid:start" of the link's holder process, the link instance this call got */
+    char portal[8];             /* the portal's port, empty when it is off (WP4's `portal=` line) */
 } net_link_t;
 
 int net_current(const volatile sig_atomic_t *stop, net_link_t *link);
