@@ -178,9 +178,10 @@ tg run screencast --serve                               # start the network cast
 tg run screencast --stop                                # end it (a watching PC gets DONE; the link stays up)
 ```
 
-A web page cannot play the network stream (a browser opens no raw TCP or UDP connections):
-`tg run screencast` receives it (ffplay, `--tcp` for OBS, `--out` to record); the panel's own viewer
-always uses USB.
+A web page cannot play the TCP stream (a browser opens no raw TCP or UDP connections):
+`tg run screencast` receives it (ffplay, `--tcp` for OBS, `--out` to record). The standalone
+Screen Cast panel watches over USB or the bridge's HTTP stream, and browsers use the HTTP stream
+("Phones in the browser" below).
 
 - **In a browser** (`bridge/http.c`, port `http_port`, 47802, on the link's address): the bridge
   answers read-only HTTP, one request per connection. `GET /` is the viewer page
