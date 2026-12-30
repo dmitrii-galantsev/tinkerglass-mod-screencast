@@ -36,7 +36,13 @@ it needs a browser that has them, e.g. Chrome or Edge, and says so when it does 
 the bridge through the control link and read its link stream, so the mods must be running. The
 panel works over a USB link interface in the tinkerglass USB mode or over ADB; `tg run screencast`
 needs the USB mode and takes the second link interface when it is free, leaving the first to the
-web app. On the goggles, More → tinkerglass → Mods → Screen Cast
+web app.
+
+The Goggles N3 (firmware 01.00.1500) have no Wi-Fi, so nothing under "Over the network" applies to them. What
+the default source shows there depends on **Camera View Recording** in DJI's settings: on, the whole screen with
+the OSD; off, the drone's picture alone, so without a drone there is no picture ("no frame within 4 s").
+
+On the goggles, More → tinkerglass → Mods → Screen Cast
 opens its page; OK on its **Screen Cast** switch starts the bridge too: a PC then has 30 s to connect.
 
 `--tcp` listens on 127.0.0.1 only, but every program and every user account on this computer
