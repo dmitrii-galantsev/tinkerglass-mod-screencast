@@ -78,7 +78,7 @@ async function defaultOpen(transport: SessionTransport, o: SessionOpenOptions): 
   return openHttpCast({
     base: transport.base,
     source: "auto",
-    // the app decodes H.264 with WebCodecs (a secure context): the analog picture at full size
+    // where WebCodecs decodes H.264: the analog picture at full size
     codec: o.codec ?? (canDecodeH264() ? "h264" : "jpeg"),
     pick: o.pick,
     fps: o.fps ?? 60,

@@ -129,7 +129,7 @@ export async function runBrowser(chromium: string, o: { shot?: string; timeoutMs
         return "rs=" + v.readyState + " ns=" + v.networkState + " paused=" + v.paused + " rate=" + v.playbackRate + " buf=" + b.join(","); })(document.getElementById("video")) })`;
     let last = { t: 0, chip: "", stat: "", size: "", err: null as string | null, dbg: "", chips: "", player: "", canvas: 0 };
     let liveSince: number | null = null;
-    const playing = (v: typeof last) => v.chip === "live" && /viewers? .*\d\.\d s$/.test(v.stat) && (v.player === "mse" ? v.t > 1 : liveSince !== null && Date.now() - liveSince > 1500);
+    const playing = (v: typeof last) => v.chip === "live" && /viewers? .*delay [\d.]+ m?s$/.test(v.stat) && (v.player === "mse" ? v.t > 1 : liveSince !== null && Date.now() - liveSince > 1500);
     const until = Date.now() + (o.timeoutMs ?? 45_000);
     while (Date.now() < until) {
       await sleep(300);

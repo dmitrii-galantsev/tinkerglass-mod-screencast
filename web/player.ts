@@ -38,13 +38,22 @@ export class H264Player {
     this.events.shown?.(frame.timestamp);
   }
 
+  /** The stream's codec, or the same with the level 1080p50 fits: a decoder may refuse the goggles' 5.2 by name only. */
+  private async supported(codec: string): Promise<VideoDecoderConfig | null> {
+    for (const c of [codec, `${codec.slice(0, -2)}2a`]) {
+      const config: VideoDecoderConfig = { codec: c, optimizeForLatency: true };
+      if ((await VideoDecoder.isConfigSupported(config)).supported) return config;
+    }
+    return null;
+  }
+
   private async configure(codec: string) {
     if (!canDecodeH264()) {
       this.fail(H264_UNSUPPORTED);
       return;
     }
-    const config: VideoDecoderConfig = { codec, optimizeForLatency: true };
-    if (!(await VideoDecoder.isConfigSupported(config)).supported) {
+    const config = await this.supported(codec);
+    if (!config) {
       this.fail(`This browser cannot decode H.264 ${codec}. Use another browser, or tg run screencast --source=liveview.`);
       return;
     }
@@ -76,7 +85,12 @@ export class H264Player {
     if (this.pending) { this.events.skipped?.(); return; }      // the decoder is being (re)configured: the next key frame starts it
     if (au.codec && au.codec !== this.codec) {
       this.pending = true;
-      try { await this.configure(au.codec); } finally { this.pending = false; }
+      try {
+        await this.configure(au.codec);
+      } catch (e) {
+        this.closeDecoder();
+        this.fail(`the H.264 decoder did not start: ${(e as Error).message}`);
+      } finally { this.pending = false; }
       // frames that came during the setup were dropped: this key frame is no longer the next one,
       // so start over at the next
       this.waitKey = true;

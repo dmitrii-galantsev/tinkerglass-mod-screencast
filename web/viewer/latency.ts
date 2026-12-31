@@ -25,3 +25,10 @@ export function latencyMs(nowUs: number, offsetUs: number | null, shownPtsUs: nu
   const ms = (nowUs + offsetUs - shownPtsUs) / 1000;
   return ms >= 0 && ms < 60_000 ? ms : null;
 }
+
+export function median(ms: number[]): number | null {
+  if (!ms.length) return null;
+  return [...ms].sort((a, b) => a - b)[ms.length >> 1];
+}
+
+export const delayText = (ms: number) => ms < 1000 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(1)} s`;

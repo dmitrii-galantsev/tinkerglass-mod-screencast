@@ -1,4 +1,4 @@
-// The plain-HTTP page's automatic choices, each made once per page session so it cannot flap
+// The phone page's automatic choices for the analog picture, each made once per page session so it cannot flap
 // (contract.json h264 and jpeg):
 // - codec: JPEG plays with the least delay, but over a link that can't carry it the picture turns into
 //   a slideshow while H.264 would keep the frame rate. Once the bridge offered switch_fps frames per
@@ -45,12 +45,8 @@ class LowFor {
 }
 
 export class CodecSwitch {
-  codec: Codec;
+  codec: Codec = "jpeg";
   private readonly low = new LowFor(SWITCH_FPS, SWITCH_FPS);
-
-  constructor(start: Codec = "jpeg") {
-    this.codec = start;
-  }
 
   /** A STAT record of a stream of pixfmt at nowMs; true once, when the page should reconnect asking H.264. */
   observe(s: Stat, pixfmt: number, nowMs: number, maxOffered?: number): boolean {

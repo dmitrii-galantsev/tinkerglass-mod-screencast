@@ -20,6 +20,7 @@
   #chip[data-state="ended"] { color: #f99; }
   #stat { position: fixed; right: max(12px, env(safe-area-inset-right)); bottom: calc(12px + env(safe-area-inset-bottom)); color: #999; font-size: max(14px, 0.7vw);
     font-variant-numeric: tabular-nums; pointer-events: none; }
+  @media (max-width: 700px) { #stat { right: 48px; max-width: calc(100vw - 150px); text-align: right; } }
 </style>
 </head>
 <body>

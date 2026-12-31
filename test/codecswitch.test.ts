@@ -1,4 +1,4 @@
-// The plain-HTTP page's codec switch (web/viewer/codecswitch.ts): JPEG until the link, not the
+// The phone page's codec switch (web/viewer/codecswitch.ts): JPEG until the link, not the
 // picture, holds it below switch_fps for switch_ms, then H.264 for the rest of the page's session;
 // and the reconnect loop coming back at once after a switch (web/viewer/session.ts).
 import assert from "node:assert/strict";
@@ -79,12 +79,6 @@ test("once on H.264 the page never goes back, whatever the link does (no flappin
   assert.equal(run(sw, Array(5).fill(stat(10, 20, 10))), 5);
   // the bridge could still serve JPEG (another page's source); the page keeps asking for H.264
   assert.equal(run(sw, [...Array(30).fill(stat(30, 0, 30)), ...Array(30).fill(stat(10, 20, 10))]), null);
-  assert.equal(sw.codec, "h264");
-});
-
-test("a page with WebCodecs starts on H.264 and stays", () => {
-  const sw = new CodecSwitch("h264");
-  assert.equal(run(sw, Array(10).fill(stat(10, 20, 10))), null);
   assert.equal(sw.codec, "h264");
 });
 

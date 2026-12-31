@@ -196,6 +196,23 @@ Screen Cast panel watches over USB or the bridge's HTTP stream, and browsers use
   portal and removes it when the listener closes. Home's waiting line is `http://<address> or tg run
   screencast --discover`, with `:<http_port>` unless the Network mod reports `portal=`.
 
+### Phones in the browser
+
+Open `http://<address>:47802/` (on the goggles' hotspot `http://192.168.4.1:47802/`). The analog picture comes as JPEG and
+changes to H.264 when the link cannot carry it. The goggles' own liveview is always H.264, and the page plays it one of two ways:
+
+- **WebCodecs**, where the browser has `VideoDecoder` and it takes the stream's codec. Safari has it on this plain HTTP page too:
+  WebKit 27.2 was checked on Linux, an iPhone was not yet. Chrome and Firefox have it only on secure pages.
+- **MediaSource** everywhere else (ManagedMediaSource on an iPhone). It holds back at least 0.15 s so that the picture does not
+  stop, and collects up to 8 pictures of the liveview before it hands them on.
+
+When the decoder does not start, gives no picture within 3 s or fails in the first second after its first one, the page goes on
+with MediaSource by itself, without a new connection, until it is loaded again. `#mse` behind the address skips WebCodecs, to compare.
+
+The line at the bottom says which way plays (`JPEG`, `WebCodecs` or `MediaSource`), the pictures a second, the bitrate and the
+delay. The delay runs from the moment the bridge got the picture to its drawing, for MediaSource to its play position, as the
+median of 2 s. DJI's encoder before the bridge and the phone's screen are not in it.
+
 Changing `port`, `discovery`, `discovery_port` or `http_port` while serving updates the listeners without
 restarting the session or interrupting a connected viewer; `run/screencast/portal` follows the HTTP port.
 The panel saves a port only when it is

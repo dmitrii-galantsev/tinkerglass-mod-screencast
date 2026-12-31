@@ -8,7 +8,7 @@ import { accessUnits } from "../web/replay.ts";
 import { splitAnnexB } from "../web/h264.ts";
 import { avcC, parseBoxes } from "../web/viewer/fmp4.ts";
 import { Fragments } from "../web/viewer/fragments.ts";
-import { ClockSync, clockOffsetUs, latencyMs } from "../web/viewer/latency.ts";
+import { ClockSync, clockOffsetUs, delayText, latencyMs, median } from "../web/viewer/latency.ts";
 import { canPlay, cardAdvice, CUSHION_S, cushionAction, edgeAction, KEEP_BEHIND_S, LIVE_SPEED, LiveEdge, SEEK_AHEAD_S, sourceClass, takeQueued, TRIM_TO_S } from "../web/viewer/mse.ts";
 import { FIRST_PICTURE_MS, FROZEN_MS, keepPlaying, POLL_MAX, POLL_MS, STABLE_MS, Watchdog } from "../web/viewer/session.ts";
 import { startViewerServer } from "./viewer_server.ts";
@@ -306,6 +306,9 @@ test("the latency estimate follows the stamps and the clocks", () => {
   // a frame stamped at device time 4.1 s shown when the page clock reads 1.5 s: 3 + 1.5 - 4.1 = 0.4 s
   assert.equal(Math.round(latencyMs(1_500_000, sync.offsetUs, 4_100_000)!), 400);
   assert.equal(latencyMs(1_500_000, null, 4_100_000), null, "no estimate before a ping");
+  assert.equal(median([90, 20, 30]), 30, "one late picture does not move it");
+  assert.equal(median([]), null);
+  assert.deepEqual([23.4, 999, 1240].map(delayText), ["23 ms", "999 ms", "1.2 s"]);
 });
 
 test("the card says what to do on this system", () => {
