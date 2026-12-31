@@ -2,7 +2,7 @@
 #ifndef TG_SCREENCAST_CONTRACT_H
 #define TG_SCREENCAST_CONTRACT_H
 
-#define TG_CAST_NET_CLIENT_SLOTS 8
+#define TG_CAST_NET_CONNECTIONS_MAX 8
 #define TG_CAST_NET_VIEWERS_MAX 4
 #define TG_CAST_NET_NV12_VIEWERS_MAX 2
 #define TG_CAST_NET_VIEWER_LAG_MS 700
@@ -13,13 +13,15 @@
 #define TG_CAST_NET_HTTP_HEAD_BYTES 2048
 #define TG_CAST_NET_HTTP_HEAD_MS 2000
 
+#define TG_REQUESTS_PREFIX "req-"
+
 #define TG_VIEWER_BYTES 131072
 
 #define TG_PANEL_BRIDGE_LOG "/data/tinkerglass/run/screencast/bridge.log"
 
 #define TG_NETWORK_API_PORTAL_ENTRY "portal"
 #define TG_NETWORK_API_MOD "network"
-#define TG_NETWORK_API_BIN "mods/network/bin/network"
+#define TG_NETWORK_API_BIN "core/bin/network"
 #define TG_NETWORK_API_CONFIG "network.conf"
 #define TG_NETWORK_API_HOLD_POLL_MS 1000
 #define TG_NETWORK_API_STOP_WAIT_MS 6000
@@ -71,6 +73,5 @@
 #define TG_ANALOG_API_FPS 30
 #define TG_ANALOG_API_FPS_HIGH 60
 #define TG_ANALOG_API_MAX_DIM 480
-
 
 #endif /* TG_SCREENCAST_CONTRACT_H */

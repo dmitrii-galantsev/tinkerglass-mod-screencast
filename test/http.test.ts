@@ -414,7 +414,7 @@ test("200 garbage connections leave the listener serving: slots are returned", a
     for (let i = 0; i < 200; i += 20) await Promise.all(Array.from({ length: 20 }, (_, k) => one(i + k)));
     await pause(300);
     assert.equal((await get(g, "/api/ping?t=1")).status, 200);
-    // 40 connections that say nothing at once: only client_slots (8) are held, the rest are closed
+    // 40 connections that say nothing at once: only connections_max (8) are held, the rest are closed
     const idle = await Promise.all(Array.from({ length: 40 }, async () => {
       const s = connect(g.http, loop);
       s.on("error", () => {});

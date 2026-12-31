@@ -21,7 +21,7 @@
  * interface (net.c), writes ready, and serves until stopped or idle without a viewer or discovery
  * request. The bridge leaves the display alone; it writes only its run dir.
  *
- * A network bridge serves one thread per connection (client_slots of them) and, on a `usb` request
+ * A network bridge serves one thread per connection (connections_max of them) and, on a `usb` request
  * file in its run directory, accepts the link stream and serves the PC that opens it as one
  * more viewer without ending the others; it stays while it serves the network. Wire format: bridge.h.
  */
@@ -67,7 +67,7 @@
 #define NET_EXIT_MS (TG_NETWORK_API_HOLD_POLL_MS + TG_NETWORK_API_STOP_WAIT_MS)
 _Static_assert(NET_EXIT_MS + TG_LIMIT_SCREENCAST_TAKEOVER_S * 1000 <= TG_LIMIT_LINK_READY_MAX_MS, "a USB launch outwaits a network bridge");
 #define CLOSE_MS (TG_CAST_NET_STOP_MS / 4)       /* a stopped session's DONE: within the stop's grace, with close_stream */
-#define MAX_CONNS TG_CAST_NET_CLIENT_SLOTS
+#define MAX_CONNS TG_CAST_NET_CONNECTIONS_MAX
 
 static FILE *g_log;
 static char g_log_path[256];
@@ -647,7 +647,7 @@ static void *task_thread(void *arg) {
     return NULL;
 }
 
-/* A thread from the pool of client_slots for fn(fd, peer), which closes fd. Over the cap the
+/* A thread from the pool of connections_max for fn(fd, peer), which closes fd. Over the cap the
  * connection is closed unanswered. */
 static void spawn_conn(int fd, const char *peer, conn_fn fn) {
     int n = atomic_load(&g_conn_count);
@@ -963,7 +963,7 @@ static void take_requests(int *asked_usb, int *asked_net) {
     if (!d) return;
     struct dirent *e;
     while ((e = readdir(d)))
-        if (!strncmp(e->d_name, TG_FILE_SCREENCAST_REQ, strlen(TG_FILE_SCREENCAST_REQ)))
+        if (!strncmp(e->d_name, TG_REQUESTS_PREFIX, strlen(TG_REQUESTS_PREFIX)))
             handle_request(e->d_name, asked_usb, asked_net);
     closedir(d);
 }

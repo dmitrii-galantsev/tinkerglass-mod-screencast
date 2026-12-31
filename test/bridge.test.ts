@@ -725,7 +725,7 @@ test("bridge_listen: a listener bound on the link, moved on a config change, clo
   }
 });
 
-test("every transport's connections draw on the same client_slots", { timeout: 40000 }, async () => {
+test("every transport's connections draw on the same connections_max", { timeout: 40000 }, async () => {
   const [port, extra] = await freePorts(2);
   const g = goggles();
   writeFileSync(join(g.dir, "screencast.conf"), `port=${port}\ndiscovery=0\ntest_port=${extra}\n`);
@@ -734,13 +734,13 @@ test("every transport's connections draw on the same client_slots", { timeout: 4
   const socks: Socket[] = [];
   try {
     await g.until("startup", () => existsSync(g.ready) && g.logText().includes(`TCP ${extra}`));
-    // client_slots - 1 connections to the other listener hold a thread each; one cast connection takes the last
-    for (let i = 0; i < NET.client_slots - 1; i++) {
+    // connections_max - 1 connections to the other listener hold a thread each; one cast connection takes the last
+    for (let i = 0; i < NET.connections_max - 1; i++) {
       const c = connect(extra, loop);
       socks.push(c);
       await once(c, "connect");
     }
-    await g.until("all held", () => g.logText().split("viewer connected").length === NET.client_slots);
+    await g.until("all held", () => g.logText().split("viewer connected").length === NET.connections_max);
     const last = await viewer(port, 1);
     socks.push(last.sock);
     await last.until(() => last.frames > 0, "the last slot serves a viewer");

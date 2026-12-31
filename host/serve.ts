@@ -1,6 +1,7 @@
 // `tg run screencast --serve` and `--stop`: the bridge's launch requests that a tap in the console
 // cannot be told apart from by name. A plain launch request is USB (README.md).
 import { device, devPath } from "#tg/core/contract.ts";
+import contract from "../contract.json" with { type: "json" };
 import { launchApp } from "#tg/core/apps.ts";
 import { shq, sleep, type Device } from "#tg/core/device.ts";
 
@@ -21,7 +22,7 @@ async function readLog(dev: Device): Promise<{ id: string; text: string }> {
 
 /** One request file for the bridge: `run/screencast/req-<writer>-<pid>-<n>`, written as .<name> and renamed. */
 async function writeRequest(dev: Device, line: string, timeoutMs = 5000): Promise<void> {
-  const name = `${device.files.screencast_req}cli-${Date.now()}-${Math.floor(Math.random() * 1e9)}`;
+  const name = `${contract.requests.prefix}cli-${Date.now()}-${Math.floor(Math.random() * 1e9)}`;
   const path = devPath("run", `${RUN}/${name}`);
   const aside = path.replace(/[^/]+$/, (base) => `.${base}`);
   if ((await dev.sh(`printf '%s\n' ${shq(line)} > ${shq(aside)} && mv ${shq(aside)} ${shq(path)}`)).code !== 0)

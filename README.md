@@ -124,7 +124,7 @@ them rather than a fake one.
 ## Several viewers
 
 A network bridge serves its viewers from one process and one subscription: each TCP connection
-gets a thread from `client_slots` (8) and reads the frames from a shared ring of reference-counted
+gets a thread from `connections_max` (8) and reads the frames from a shared ring of reference-counted
 frames (`bridge/fanout.c`). `viewers_max` network viewers (4) watch at once, and a USB PC is one
 more. A slow viewer jumps to the next key frame alone, counted in its own `dropped`; the source
 stays open `linger_ms` (2 s) after the last viewer leaves, so a reconnecting page does not
@@ -138,7 +138,7 @@ bridge with no network ends with its USB PC; one that serves the network stays. 
 (2 s), after which no thread or descriptor of the bridge is left. Listeners for other transports
 (the HTTP viewer page) come from `bridge_listen` (`bridge/bridge.h`): bound on the link's address
 by the same loop, moved on a config change, closed with the link, their connections served from the
-same `client_slots`. The `status` file lists every viewer (`viewer=<address>\t<format> <USB|TCP|web>`)
+same `connections_max`. The `status` file lists every viewer (`viewer=<address>\t<format> <USB|TCP|web>`)
 and its `value` is `USB`, `LAN` or `USB + LAN`. One source at a time: a drone (NV12) viewer is
 refused while the liveview runs and the other way round. NV12 viewers share one shape (the first
 fixes scale and fps, `nv12_viewers_max` 2). A new viewer is refused below `mem_floor_mb` (32 MB)

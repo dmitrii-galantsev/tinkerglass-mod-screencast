@@ -1,5 +1,5 @@
 // The bridge's side of the network mod's CLI contract (bridge/net_ask.c), against the network program
-// itself built for the host with its dry run (mods/network/test).
+// itself built for the host with its dry run (device/core/network/test).
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -12,7 +12,7 @@ const { after, before, test } = linuxC;
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SDK = resolve(HERE, "../../../device/sdk");
-const NET = resolve(HERE, "../../network/src");
+const NET = resolve(HERE, "../../../device/core/network/src");
 const TMP = mkdtempSync(join(tmpdir(), "net-ask-"));
 const ASK = join(TMP, "ask");
 const PROGRAM = join(TMP, "network");

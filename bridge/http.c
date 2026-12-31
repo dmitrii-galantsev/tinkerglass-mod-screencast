@@ -2,7 +2,7 @@
 /*
  * http.c: one request per connection, read-only, on the link's address (see http.h).
  *
- * The endpoints are specified in README.md, "Over the network". The listener, its thread pool (client_slots) and its
+ * The endpoints are specified in README.md, "Over the network". The listener, its thread pool (connections_max) and its
  * rebinding on a config change are the bridge's: this file is the conn_fn it registers.
  *
  * Everything read from a client is bounded: the head by http_head_bytes and one absolute deadline

@@ -84,7 +84,7 @@ void wire_put64(uint8_t *p, uint64_t v);
 typedef void (*conn_fn)(int fd, const char *peer);
 /* A TCP listener on the link's address that the main loop binds when the bridge serves the network,
  * rebinds on a config change and closes with the link. The port is conf_key in $TG_CONFIG_FILE,
- * default_port when unset. fn gets a thread from the pool of client_slots (the same pool as the cast's
+ * default_port when unset. fn gets a thread from the pool of connections_max (the same pool as the cast's
  * own connections; over it the connection is closed unanswered). Call it before the bridge starts
  * serving, from any thread. */
 void bridge_listen(const char *conf_key, int default_port, conn_fn fn);
