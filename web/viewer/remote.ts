@@ -1,5 +1,5 @@
 // The same page, opened from a site over https instead of from the goggles: Chrome has its video decoder
-// only there. It then asks the goggles across the network, which Chrome allows an https page after a
+// only there (and on localhost, to try it out). It then asks the goggles across the network, which Chrome allows after a
 // question to the person (Local Network Access), and which the bridge answers for contract viewer.origins.
 import contract from "../../contract.json" with { type: "json" };
 import type { CastRequestInit } from "../httpcast.ts";
@@ -23,20 +23,29 @@ const isPrivate = (ip: string): boolean => {
   return a === 10 || (a === 172 && b >= 16 && b < 32) || (a === 192 && b === 168);
 };
 
-/** Where the goggles are: behind the page itself, or for an https page at #goggles=<private address>[:port]. */
-export function goggles(at: { protocol: string; hash: string }): Goggles {
-  if (at.protocol !== "https:") return { base: "" };
-  const [ip = "", port = String(PORT)] = (new URLSearchParams(at.hash.slice(1)).get("goggles") ?? "").split(":");
+const named = (hash: string) => new URLSearchParams(hash.slice(1)).get("goggles");
+
+/** Where the goggles are: behind the page itself, or for a secure page at #goggles=<private address>[:port], else
+ * the hotspot. On localhost it is either: a test server that answers as the bridge does, which `own` tells. */
+export async function goggles(at: { protocol: string; hash: string }, secure: boolean, own: () => Promise<{ app: string }>): Promise<Goggles> {
+  if (!secure) return { base: "" };
+  const link = named(at.hash);
+  if (at.protocol === "http:" && link === null && await own().then((c) => c.app === "screencast", () => false)) return { base: "" };
+  const [ip = "", port = String(PORT)] = (link ?? "").split(":");
   const valid = isPrivate(ip) && /^\d{1,5}$/.test(port) && Number(port) > 0 && Number(port) < 65536;
   return { base: `http://${valid ? ip : HOTSPOT}:${valid ? port : PORT}`, init: { targetAddressSpace: "local" } };
 }
 
-/** The secure page for a browser that plays better there: Chrome, which allows it since 142. Null for all others,
- * for an app's built-in view, and where the decoder is here already. */
+/** Chrome's own user agent and nothing after it: Samsung's, Edge's and Opera's add their names, an app's built-in view
+ * has Version/4.0. Browsers that copy it exactly (Vanadium) cannot be told apart, so the line names Chrome. */
+const CHROME = /\(KHTML, like Gecko\) Chrome\/(\d+)[\d.]* (?:Mobile )?Safari\/[\d.]+$/;
+
+/** The secure page for a browser that plays better there: Chrome, which allows it since 142. Null for all others
+ * and where the decoder is here already. */
 export function securePage(at: { protocol: string; hostname: string; port: string }, userAgent: string, hasDecoder: boolean,
   page = contract.viewer.secure_page): string | null {
-  const chrome = Number(/Chrome\/(\d+)/.exec(userAgent)?.[1] ?? 0);
-  if (!page || at.protocol !== "http:" || hasDecoder || chrome < 142 || / wv\)/.test(userAgent) || !isPrivate(at.hostname)) return null;
+  const chrome = Number(CHROME.exec(userAgent)?.[1] ?? 0);
+  if (!page || at.protocol !== "http:" || hasDecoder || chrome < 142 || !isPrivate(at.hostname)) return null;
   const port = at.port || "80";
   const here = port === String(PORT) ? at.hostname : `${at.hostname}:${port}`;
   return here === HOTSPOT ? page : `${page}#goggles=${here}`;

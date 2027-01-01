@@ -22,12 +22,12 @@ const address = Object.values(networkInterfaces()).flat().find((i) => i?.family 
 const skip = !playwright ? "TG_VIEWER_PLAYWRIGHT is not set" : !address && "this machine has no address but localhost";
 
 /** Plays until the page says live and knows its delay; `before` runs in the page ahead of its own script. */
-async function play(engine: Engine, o: { name?: string; before?: string; hash?: string; stream?: ViewerServerOptions } = {}) {
+async function play(engine: Engine, o: { name?: string; before?: string; hash?: string; userAgent?: string; stream?: ViewerServerOptions } = {}) {
   const { default: engines } = await import(pathToFileURL(playwright!).href) as { default: Record<Engine, { launch: () => Promise<Browser> }> };
   const server = await startViewerServer({ units: fixtureUnits(), fps: 30, w: 640, h: 360, host: "0.0.0.0", ...o.stream });
   const browser = await engines[engine].launch();
   try {
-    const page = await browser.newPage({ viewport: { width: 393, height: 700 } });
+    const page = await browser.newPage({ viewport: { width: 393, height: 700 }, ...(o.userAgent ? { userAgent: o.userAgent } : {}) });
     if (o.before) await page.addInitScript(o.before);
     await page.goto(`http://${address}:${server.port}/${o.hash ?? ""}`);
     await page.waitForFunction(`document.getElementById("chip").textContent === "live" && /delay \\d/.test(document.getElementById("stat").textContent)`, null, { timeout: 20_000 });
@@ -42,6 +42,8 @@ async function play(engine: Engine, o: { name?: string; before?: string; hash?: 
   }
 }
 
+// headless Chromium names itself HeadlessChrome
+const CHROME = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/161.0.0.0 Safari/537.36";
 const BREAKS_AT_SET_UP = "VideoDecoder.prototype.configure = () => { throw new Error('no hardware'); };";
 const BREAKS_AFTER_A_PICTURE = `const Real = VideoDecoder;
   window.VideoDecoder = class extends Real {
@@ -57,7 +59,7 @@ test("WebKit plays with WebCodecs on a plain page", { skip }, async () => {
 });
 
 test("Chromium has no decoder on a plain page and plays with MediaSource", { skip }, async () => {
-  const r = await play("chromium");
+  const r = await play("chromium", { userAgent: CHROME });
   assert.equal(r.secure, false);
   assert.equal(r.player, "mse", JSON.stringify(r));
   assert.match(r.stat, /MediaSource/);

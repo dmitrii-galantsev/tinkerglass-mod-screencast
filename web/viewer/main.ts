@@ -16,14 +16,15 @@ import { addControls } from "./controls.ts";
 import { loadPrefs, pageStore, savePrefs, streamRequest } from "./prefs.ts";
 import { MsePlayer, NO_MEDIA_SOURCE, sourceKind } from "./mse.ts";
 import { reach } from "./ask.ts";
-import { goggles, outdated, securePage } from "./remote.ts";
-import { keepPlaying, Watchdog, type ChipState } from "./session.ts";
+import { goggles, outdated, securePage, type Goggles } from "./remote.ts";
+import { CurrentStream, keepPlaying, Watchdog, type ChipState } from "./session.ts";
 
 const FLUSH_MS = 100;
 /** up to this many pixels a picture is sent one frame per MP4 fragment */
 const SMALL_PICTURE = 1280 * 720;
 const INFO_EVERY_MS = 2000;
 const NOTICE_MS = 20_000;
+const OWN_MS = 3000;
 
 const byId = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
@@ -98,14 +99,13 @@ class Sink {
   }
 }
 
-export function main(): void {
+export function main(from: Goggles): void {
   const video = byId<HTMLVideoElement>("video");
   const canvas = byId<HTMLCanvasElement>("canvas");
   const chip = byId("chip");
   const statLine = byId("stat");
   const card = byId("card");
   const setChip = (state: ChipState, words: string) => { chip.dataset.state = state; text(chip, words); };
-  const from = goggles(location);
   const { base, init } = from;
 
   // #mse skips WebCodecs, to compare the two on one browser. The analog source's JPEG frames need
@@ -181,16 +181,15 @@ export function main(): void {
   /** a picture was shown on this page: errors after that are worth a reconnect, not the card */
   let shownOnce = false;
   let lowerLevel = false;
-  let current: HttpCast | null = null;
+  const stream = new CurrentStream();
   let visible = document.visibilityState !== "hidden";
   document.addEventListener("visibilitychange", () => {
     visible = document.visibilityState !== "hidden";
-    if (!visible) void current?.stop("the page is in the background");
+    if (!visible) stream.stop("the page is in the background");
   });
 
   /** Plays one stream to its end; resolves with why. */
   const play = async (cast: HttpCast): Promise<string> => {
-    current = cast;
     playing = cast;
     codecWord = cast.info.pixfmt === PIXFMT.MJPEG ? "JPEG" : "";
     let shownPts: () => number | null = () => null;
@@ -284,7 +283,6 @@ export function main(): void {
     } finally {
       clearInterval(info);
       output.close();
-      current = null;
       playing = null;
       codecWord = "";
       delay = "";
@@ -294,11 +292,12 @@ export function main(): void {
 
   addControls(prefs, (p) => {
     savePrefs(store, p);
-    void current?.stop(`${SWITCH_WHY} the picked settings`);
+    stream.stop(`${SWITCH_WHY} the picked settings`);
   });
 
   const begin = () => void keepPlaying({
-    open: () => openHttpCast({ ...from, source: "auto", ...streamRequest(prefs, { codec: codecSwitch.codec, fps: fpsFallback.fps }) }),
+    open: () => stream.open((signal) => openHttpCast({ ...from, signal, source: "auto",
+      ...streamRequest(prefs, { codec: codecSwitch.codec, fps: fpsFallback.fps }) })),
     play,
     state: () => castState(base, { init }),
     sleep: (ms) => new Promise((ok) => setTimeout(ok, ms)),
@@ -314,7 +313,7 @@ export function main(): void {
     return;
   }
   const faster = securePage(location, navigator.userAgent, canDecodeH264());
-  if (faster) showNotice(`Faster: open ${faster.replace("https://", "").split("#")[0]} (the first time with internet)`, faster);
+  if (faster) showNotice(`Faster in Chrome: ${faster.replace("https://", "").split("#")[0]} (the first time with internet)`, faster);
   begin();
 }
 
@@ -329,4 +328,5 @@ function showCard(card: HTMLElement, title: string, advice: string) {
   card.append(h, p);
 }
 
-if (typeof document !== "undefined" && document.getElementById("video")) main();
+if (typeof document !== "undefined" && document.getElementById("video"))
+  void goggles(location, isSecureContext, () => castState("", { init: { signal: AbortSignal.timeout(OWN_MS) } })).then(main);

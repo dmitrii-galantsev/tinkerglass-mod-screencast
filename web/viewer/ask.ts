@@ -5,12 +5,12 @@ import { permission, type Goggles } from "./remote.ts";
 
 /** An answer on the hotspot takes milliseconds; a phone that sends it over mobile data gets none. */
 const ANSWER_MS = 5000;
-/** The same with Chrome's question in between. */
+/** The same with the browser's question in between. */
 const PERSON_MS = 120_000;
 
-const WELCOME = ["Watch your goggles here", "Join the goggles' Wi-Fi, then connect. Chrome asks to access other devices on your local network: choose Allow."];
+const WELCOME = ["Watch your goggles here", "Join the goggles' Wi-Fi, then connect. If the browser asks to access other devices on your local network, choose Allow."];
 const BLOCKED = ["This site may not reach your goggles", "Tap the icon beside the address, open the permissions and allow local network access."];
-const SILENT = ["No answer from the goggles", "Is this device on the goggles' Wi-Fi, and Screen Cast on? On a phone, turn mobile data off, or choose to stay connected when it says that the Wi-Fi has no internet."];
+const SILENT = ["No answer from the goggles", "Is this device on the goggles' Wi-Fi, and Screen Cast on? On a phone, turn mobile data off, or choose to stay connected when it says that the Wi-Fi has no internet. Not every browser lets a site reach them: Chrome does, from version 142."];
 
 /** Resolves once the goggles have answered. */
 export async function reach(card: HTMLElement, { base, init }: Goggles): Promise<void> {

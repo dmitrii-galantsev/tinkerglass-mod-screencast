@@ -73,6 +73,27 @@ export async function keepPlaying(d: SessionDeps): Promise<void> {
   }
 }
 
+/** The page's one stream, from its request on: what ends it has to work while the goggles have not answered yet, too. */
+export class CurrentStream {
+  private end: ((why: string) => void) | null = null;
+
+  async open(opener: (signal: AbortSignal) => Promise<HttpCast>): Promise<HttpCast> {
+    const abort = new AbortController();
+    let stopped = "";
+    this.end = (why) => { stopped = why; abort.abort(); };
+    try {
+      const cast = await opener(abort.signal);
+      this.end = (why) => void cast.stop(why);
+      return cast;
+    } catch (e) {
+      this.end = null;
+      throw stopped ? new Error(stopped) : e;
+    }
+  }
+
+  stop(why: string): void { this.end?.(why); }
+}
+
 /** No picture this long after the stream opened ends the session... */
 export const FIRST_PICTURE_MS = 10_000;
 /** ...and neither does a picture that stopped moving for this long, so the chip never says live over a frozen frame. */

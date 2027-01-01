@@ -8,9 +8,10 @@ import { accessUnits } from "../web/replay.ts";
 import { splitAnnexB } from "../web/h264.ts";
 import { avcC, parseBoxes } from "../web/viewer/fmp4.ts";
 import { Fragments } from "../web/viewer/fragments.ts";
+import { endedForSwitch, SWITCH_WHY } from "../web/viewer/codecswitch.ts";
 import { ClockSync, clockOffsetUs, delayText, latencyMs, median } from "../web/viewer/latency.ts";
 import { canPlay, cardAdvice, CUSHION_S, cushionAction, edgeAction, KEEP_BEHIND_S, LIVE_SPEED, LiveEdge, SEEK_AHEAD_S, sourceClass, takeQueued, TRIM_TO_S } from "../web/viewer/mse.ts";
-import { FIRST_PICTURE_MS, FROZEN_MS, keepPlaying, POLL_MAX, POLL_MS, STABLE_MS, Watchdog } from "../web/viewer/session.ts";
+import { CurrentStream, FIRST_PICTURE_MS, FROZEN_MS, keepPlaying, POLL_MAX, POLL_MS, STABLE_MS, Watchdog } from "../web/viewer/session.ts";
 import { startViewerServer } from "./viewer_server.ts";
 
 /** A player whose clock, rate, seeks and trims the test drives. */
@@ -176,6 +177,41 @@ test("a lone page whose stream played and ended opens again within 2 s, though t
   assert.equal(polls.length, 0, "no polling after a stream that played");
   const gaps = opens.slice(1).map((t, i) => t - opens[i] - (STABLE_MS + 5000));
   assert.deepEqual(gaps, [1000, 1000]);
+});
+
+test("a pick made while the goggles have not answered yet asks again at once with it", async () => {
+  const stream = new CurrentStream();
+  const asked: string[] = [];
+  const sleeps: number[] = [];
+  let codec = "jpeg";
+  await keepPlaying({
+    open: () => stream.open((signal) => {
+      asked.push(codec);
+      if (asked.length > 1) return Promise.resolve({ stop: async () => {} } as never);
+      setTimeout(() => { codec = "h264"; stream.stop(`${SWITCH_WHY} the picked settings`); });
+      return new Promise((_, no) => signal.addEventListener("abort", () => no(signal.reason)));
+    }),
+    play: async () => "played",
+    state: async () => ({ state: "live" }) as never,
+    sleep: async (ms) => { sleeps.push(ms); },
+    visible: () => true,
+    chip: () => {},
+    stopped: () => asked.length > 1,
+    again: endedForSwitch,
+  });
+  assert.deepEqual(asked, ["jpeg", "h264"]);
+  assert.deepEqual(sleeps, []);
+});
+
+test("an opened stream is stopped itself, and a failed one leaves nothing to stop", async () => {
+  const stream = new CurrentStream();
+  const ends: string[] = [];
+  await stream.open(async () => ({ stop: async (why: string) => { ends.push(why); } }) as never);
+  stream.stop("hidden");
+  assert.deepEqual(ends, ["hidden"]);
+  await assert.rejects(stream.open(async () => { throw new Error("refused"); }), /refused/);
+  stream.stop("again");
+  assert.deepEqual(ends, ["hidden"]);
 });
 
 test("a refused page that sees nothing live opens again after POLL_MAX polls", async () => {
