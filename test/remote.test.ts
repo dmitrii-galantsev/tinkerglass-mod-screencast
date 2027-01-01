@@ -73,5 +73,5 @@ test("the permission under its new name, its old one, or unknown", async () => {
   };
   assert.equal(await permission(browser({ "local-network": "denied", "local-network-access": "granted" })), "denied");
   assert.equal(await permission(browser({ "local-network-access": "granted" })), "granted");
-  assert.equal(await permission(browser({})), "prompt");
+  assert.equal(await permission(browser({})), "unknown");
 });

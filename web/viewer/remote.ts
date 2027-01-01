@@ -8,7 +8,7 @@ import type { CastRequestInit } from "../httpcast.ts";
 const HOTSPOT = "192.168.4.1";
 const PORT = contract.cast_net.http_port;
 /** This page's version: mod.json's, which a test holds it to. */
-export const VERSION = "0.10.5";
+export const VERSION = "0.10.6";
 
 export interface Goggles {
   /** "" when this page came from them */
@@ -58,12 +58,12 @@ export function outdated(theirs: string, ours = VERSION): boolean {
   return i >= 0 && a[i] > b[i];
 }
 
-export type Permission = "granted" | "prompt" | "denied";
+export type Permission = PermissionState | "unknown";
 
-/** What the browser will say to a request to the local network; "prompt" where it does not tell. */
+/** What the browser will say to a request to the local network; "unknown" where it does not tell. */
 export async function permission(query = (name: string) => navigator.permissions.query({ name: name as PermissionName })): Promise<Permission> {
   for (const name of ["local-network", "local-network-access"]) {
     try { return (await query(name)).state; } catch { /* not this browser's name for it */ }
   }
-  return "prompt";
+  return "unknown";
 }
