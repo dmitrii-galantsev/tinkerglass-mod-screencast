@@ -16,9 +16,9 @@
 #define TG_REQUESTS_PREFIX "req-"
 
 #define TG_VIEWER_BYTES 131072
-#define TG_VIEWER_ORIGINS_COUNT 1
-#define TG_VIEWER_ORIGINS { "https://tinkerglass.org" }
-#define TG_VIEWER_SECURE_PAGE ""
+#define TG_VIEWER_ORIGINS_COUNT 2
+#define TG_VIEWER_ORIGINS { "https://tg.popi.tech", "https://tinkerglass.org" }
+#define TG_VIEWER_SECURE_PAGE "https://tg.popi.tech/cast/"
 
 #define TG_PANEL_BRIDGE_LOG "/data/tinkerglass/run/screencast/bridge.log"
 
