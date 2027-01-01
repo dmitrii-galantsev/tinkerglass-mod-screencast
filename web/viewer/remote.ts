@@ -8,7 +8,7 @@ import type { CastRequestInit } from "../httpcast.ts";
 const HOTSPOT = "192.168.4.1";
 const PORT = contract.cast_net.http_port;
 /** This page's version: mod.json's, which a test holds it to. */
-export const VERSION = "0.10.7";
+export const VERSION = "0.10.8";
 
 export interface Goggles {
   /** "" when this page came from them */

@@ -255,6 +255,8 @@ static int conn_waits(int ls) {
     return ls > 0 && poll(&pf, 1, 0) == 1 && (pf.revents & POLLIN);
 }
 
+static int replaced(const io_t *io) { return io->ended && atomic_load(io->ended); }
+
 int io_write(io_t *io, const void *data, size_t n) {
     const uint8_t *p = data;
     const uint32_t stall_ms = io->stall_ms ? io->stall_ms : SEND_STALL_MS;
@@ -265,9 +267,10 @@ int io_write(io_t *io, const void *data, size_t n) {
         if (w > 0) { p += w; n -= (size_t)w; deadline = now_us() + (uint64_t)stall_ms * 1000ull; continue; }
         if (w < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) return -1;
         uint64_t t = now_us(), end = io->close_by && io->close_by < deadline ? io->close_by : deadline;
-        if (t >= end || (!io->close_by && (g_exit || conn_waits(io->newer)))) return -1;
-        struct pollfd pf[2] = { { io->fd, POLLOUT, 0 }, { io->newer > 0 && !io->close_by ? io->newer : -1, POLLIN, 0 } };
-        poll(pf, 2, (int)((end - t) / 1000) + 1);
+        if (t >= end || (!io->close_by && (g_exit || replaced(io)))) return -1;
+        struct pollfd pf = { io->fd, POLLOUT, 0 };
+        int ms = (int)((end - t) / 1000) + 1;
+        poll(&pf, 1, io->ended && ms > 50 ? 50 : ms);       /* a newer PC is looked at every 50 ms */
     }
     return 0;
 }
@@ -368,7 +371,11 @@ void io_done(io_t *io, const char *why) {
 }
 
 static int send_info(conn_t *c, uint32_t nonce) { return io_info(&c->io, nonce, c->w, c->h, c->fps, c->pixfmt); }
-static void send_done(conn_t *c, const char *why) { io_done(&c->io, why); }
+static void usb_left(conn_t *c);
+static void send_done(conn_t *c, const char *why) {
+    usb_left(c);                /* first: the PC that reads this may ask for the stream again at once */
+    io_done(&c->io, why);
+}
 
 /* bytes from the PC, buffered: 1 added, 0 nothing within ms, -1 the stream ended */
 static int rx_more(conn_t *c, int ms) {
@@ -410,9 +417,9 @@ static int await_hello(conn_t *c, uint8_t body[SCREENCAST_HELO_BODY], uint64_t d
             rx_drop(c, c->rx_n - keep);
         }
         uint64_t t = now_us();
-        if (t >= deadline || conn_waits(c->io.newer)) return -1;
+        if (t >= deadline || replaced(&c->io)) return -1;
         uint64_t left = (deadline - t) / 1000 + 1;
-        if (rx_more(c, (int)(left < 100 ? left : 100)) < 0) return -1;     /* a stop or a newer PC is looked at every 100 ms */
+        if (rx_more(c, (int)(left < 100 ? left : 100)) < 0) return -1;     /* a stop is looked at every 100 ms */
     }
     return -1;
 }
@@ -501,13 +508,58 @@ static int handle_pc(conn_t *c) {
     return 0;
 }
 
+/* ---- the PCs on the link stream ------------------------------------------------------------- */
+
+/* One of them watches. Another that opens the stream takes its place once it said HELO and has its INFO; until then, and
+ * when it never does (gone, silent, refused: also for asking for the other source), the one that watches notices nothing. */
+#define USB_PCS 4
+typedef struct {
+    conn_t c;
+    int used;               /* g_usb_mu */
+    int watching;           /* g_usb_mu: it has its INFO */
+    _Atomic int ended;      /* another took its place */
+    int left;               /* g_usb_mu: its session is over */
+    int done;               /* g_usb_mu: its thread is through with it */
+} usb_pc_t;
+static usb_pc_t g_usb_pcs[USB_PCS];
+static pthread_mutex_t g_usb_mu = PTHREAD_MUTEX_INITIALIZER;
+
+/* c has its INFO and watches: the others that did are ended, and a first PC that used its longer time for HELO
+ * (FIRST_CLIENT_S) without a word. Nothing when another took c's place meanwhile. */
+static void usb_take(conn_t *c) {
+    pthread_mutex_lock(&g_usb_mu);
+    for (int i = 0; i < USB_PCS && !replaced(&c->io); i++) {
+        usb_pc_t *p = &g_usb_pcs[i];
+        if (&p->c == c) p->watching = 1;
+        else if (p->used && !p->left && (p->watching || p->c.helo_s > TG_CAST_NET_HELLO_S)) atomic_store(&p->ended, 1);
+    }
+    pthread_mutex_unlock(&g_usb_mu);
+}
+
+/* c's session is over; a request for the stream from now on is for the next PC. */
+static void usb_left(conn_t *c) {
+    if (!c->io.ended) return;
+    int more = 0;
+    pthread_mutex_lock(&g_usb_mu);
+    for (int i = 0; i < USB_PCS; i++) {
+        if (&g_usb_pcs[i].c == c) g_usb_pcs[i].left = 1;
+        more |= g_usb_pcs[i].used && !g_usb_pcs[i].left;
+    }
+    if (!more) atomic_store(&g_usb_handback, 1);
+    pthread_mutex_unlock(&g_usb_mu);
+}
+
+static int hung_up(int fd) {
+    struct pollfd pf = { fd, 0, 0 };
+    return poll(&pf, 1, 0) == 1 && (pf.revents & (POLLHUP | POLLERR));
+}
+
 /* One viewer on one connection (a link stream or TCP). The caller closes the fd. */
 static void session(conn_t *c) {
     uint8_t h[SCREENCAST_HELO_BODY];
     c->quit = 0;
     if (await_hello(c, h, now_us() + (uint64_t)c->helo_s * 1000000ull) < 0) {
-        if (!g_exit && conn_waits(c->io.newer)) vlog("no HELO yet, and a newer PC opened the link stream");
-        else vlog(g_exit ? "stopped" : "no PC within %d s", c->helo_s);
+        vlog(g_exit ? "stopped" : replaced(&c->io) ? "no HELO, and another PC watches" : "no PC within %d s", c->helo_s);
         return;
     }
     uint32_t version = get32(h), nonce = get32(h + 4), pixfmt = get32(h + 8), scale = get32(h + 12), fps = get32(h + 16);
@@ -525,6 +577,10 @@ static void session(conn_t *c) {
     c->pixfmt = pixfmt;
     c->req_scale = (int)scale;
     c->req_fps = (int)fps;
+    if (!why[0] && c->io.ended && hung_up(c->io.fd)) {
+        vlog("the PC left right after its HELO");
+        return;
+    }
     if (!why[0]) c->cv = cast_join(c->kind, c->peer, pixfmt, (int)scale, (int)fps, why, sizeof why);
     if (c->cv) {
         cast_info(c->cv, &c->w, &c->h, &c->fps);
@@ -543,6 +599,7 @@ static void session(conn_t *c) {
         send_done(c, why);
         return;
     }
+    if (c->io.ended) usb_take(c);
     atomic_store(&g_live_used, 1);
     status_update();
     if (c->pixfmt == SCREENCAST_PIXFMT_H264) vlog("casting the liveview stream, H.264 %dx%d", c->w, c->h);
@@ -555,7 +612,7 @@ static void session(conn_t *c) {
     uint64_t bytes = 0, delay = 0, report = now_us() + 5000000u;
     uint32_t seq = 0;
     const char *end = "stopped";
-    while (!g_exit && !conn_waits(c->io.newer)) {
+    while (!g_exit && !replaced(&c->io)) {
         if (handle_pc(c)) break;
         cast_counters(c->cv, &cnt);
         if (io_stat(&c->io, &c->acc, &cnt) < 0) { end = "the PC stopped reading"; break; }
@@ -591,11 +648,11 @@ static void session(conn_t *c) {
         status_update();
         return;
     }
-    const int replaced = conn_waits(c->io.newer);
+    const int taken = replaced(&c->io);
     if (g_exit) end = "the bridge was stopped";
-    else if (replaced) end = "a newer viewer took the USB stream";
+    else if (taken) end = "a newer viewer took the USB stream";
     vlog("session ended: %s", end);
-    if (g_exit || replaced) c->io.close_by = now_us() + CLOSE_MS * 1000ull;
+    if (g_exit || taken) c->io.close_by = now_us() + CLOSE_MS * 1000ull;
     send_done(c, end);
     cast_leave(c->cv);
     c->cv = NULL;
@@ -837,8 +894,53 @@ static int take_over(void) {
  * open while the bridge runs: a host that opens the stream before the USB thread takes it waits in the backlog. */
 static int g_sls = -1;
 
-/* A PC on the link stream as one more viewer, until the next one opens it: the PC behind an open stream may be a
- * program nobody watches any more, and the newest is the one somebody waits for. Returns 0 when its session ended or no PC opened the stream,
+static void *usb_pc_thread(void *arg) {
+    usb_pc_t *p = arg;
+    session(&p->c);
+    usb_left(&p->c);
+    close_stream(p->c.io.fd);
+    close(p->c.io.fd);
+    pthread_mutex_lock(&g_usb_mu);
+    p->done = 1;
+    pthread_mutex_unlock(&g_usb_mu);
+    return NULL;
+}
+
+/* A thread for the PC on fd, which says HELO within helo_s. */
+static void usb_pc_start(int fd, int helo_s) {
+    /* Linux doubles the requested buffer. A whole liveview key frame should fit in one send. */
+    int sndbuf = TG_CAST_NET_SENDBUF_BYTES;
+    socklen_t len = sizeof sndbuf;
+    if (setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &sndbuf, sizeof sndbuf) < 0 ||
+        getsockopt(fd, SOL_SOCKET, SO_SNDBUF, &sndbuf, &len) < 0)
+        vlog("link stream send buffer: %s", strerror(errno));
+    else
+        vlog("link stream send buffer %d KB", sndbuf / 1024);
+    pthread_mutex_lock(&g_usb_mu);
+    usb_pc_t *p = NULL;
+    for (int i = 0; i < USB_PCS && !p; i++) if (!g_usb_pcs[i].used) p = &g_usb_pcs[i];
+    if (p) {
+        memset(p, 0, sizeof *p);
+        p->used = 1;
+        p->c.io.fd = fd;
+        p->c.io.ended = &p->ended;
+        p->c.kind = "USB";
+        p->c.helo_s = helo_s;
+        snprintf(p->c.peer, sizeof p->c.peer, "USB");
+        atomic_store(&g_usb_handback, 0);
+    }
+    pthread_mutex_unlock(&g_usb_mu);
+    int rc = p ? thread_start(usb_pc_thread, p) : EAGAIN;
+    if (rc == 0) return;
+    vlog("no thread for the PC on the link stream: %s", strerror(rc));
+    close(fd);
+    if (!p) return;
+    pthread_mutex_lock(&g_usb_mu);
+    p->used = 0;
+    pthread_mutex_unlock(&g_usb_mu);
+}
+
+/* PCs on the link stream, the first with FIRST_CLIENT_S to open it. Returns 0 when the last one left or none came,
  * 1 when it never started. */
 static int usb_session(void) {
     if (g_sls < 0 && (g_sls = tg_stream_listen("screencast")) < 0) {
@@ -859,27 +961,25 @@ static int usb_session(void) {
         else vlog("the link stream: %s", strerror(e));
         return 0;
     }
-    /* Linux doubles the requested buffer. A whole liveview key frame should fit in one send. */
-    int sndbuf = TG_CAST_NET_SENDBUF_BYTES;
-    socklen_t len = sizeof sndbuf;
-    if (setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &sndbuf, sizeof sndbuf) < 0 ||
-        getsockopt(fd, SOL_SOCKET, SO_SNDBUF, &sndbuf, &len) < 0)
-        vlog("link stream send buffer: %s", strerror(errno));
-    else
-        vlog("link stream send buffer %d KB", sndbuf / 1024);
     atomic_store(&g_live_used, 1);
-    conn_t c;
-    memset(&c, 0, sizeof c);
-    c.io.fd = fd;
-    c.io.newer = g_sls;
-    c.kind = "USB";
-    c.helo_s = FIRST_CLIENT_S;
-    snprintf(c.peer, sizeof c.peer, "USB");
-    session(&c);
-    atomic_store(&g_usb_handback, 1);
+    usb_pc_start(fd, FIRST_CLIENT_S);
+    for (;;) {
+        int used = 0;
+        pthread_mutex_lock(&g_usb_mu);
+        for (int i = 0; i < USB_PCS; i++) {
+            if (g_usb_pcs[i].done) g_usb_pcs[i].used = g_usb_pcs[i].done = 0;
+            used += g_usb_pcs[i].used;
+        }
+        pthread_mutex_unlock(&g_usb_mu);
+        if (!used) break;
+        if (g_exit || used == USB_PCS || !conn_waits(g_sls)) {
+            usleep(20000);
+            continue;
+        }
+        fd = tg_stream_accept(g_sls, 0);
+        if (fd >= 0) usb_pc_start(fd, TG_CAST_NET_HELLO_S);
+    }
     ready_release();
-    close_stream(fd);
-    close(fd);
     return 0;
 }
 

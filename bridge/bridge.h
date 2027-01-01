@@ -75,8 +75,8 @@ const char *tmp_path(const char *name);
 
 /* One socket writer: fd, whether a record went out in part (nothing may follow), and the time a
  * DONE after a stop may still go out until. */
-/* newer: a listening socket whose next connection takes this one's place (the link stream), or 0 */
-typedef struct { int fd; int broken; uint64_t close_by; uint32_t stall_ms; int newer; } io_t;
+/* ended: set by the connection that takes this one's place (the link stream), or NULL */
+typedef struct { int fd; int broken; uint64_t close_by; uint32_t stall_ms; _Atomic int *ended; } io_t;
 /* 0, or -1 (stalled, closed, replaced or stopping): the record-level writer below must mark io->broken. */
 int io_write(io_t *io, const void *data, size_t n);
 void wire_put32(uint8_t *p, uint32_t v);        /* big-endian */

@@ -620,7 +620,11 @@ for (const [name, kind] of [["a USB-only", "request"], ["a network", "tap"]] as 
         writeFileSync(join(g.dir, `req-test-1-${n}`), "usb\n");
         u.send();
         await u.until(() => u.frames > 3, `PC ${n} gets frames: ${g.logText()}`);
-        if (before) assert.equal(before.done, "a newer viewer took the USB stream");
+        const old = before;
+        if (old) {
+          await old.until(() => old.done !== undefined, `the one before is told: ${g.logText()}`);
+          assert.equal(old.done, "a newer viewer took the USB stream");
+        }
         before = u;
       }
       if (net) {
@@ -639,6 +643,60 @@ for (const [name, kind] of [["a USB-only", "request"], ["a network", "tap"]] as 
     }
   });
 }
+
+test("a newcomer on USB that is gone, silent or refused leaves the PC that watches alone", { timeout: 40000 }, async () => {
+  const g = goggles();
+  mkdirSync(join(g.dir, "screencast"));
+  const bridge = g.request({ TG_TEST_REAL_STREAM: "1" });
+  const exited = once(bridge, "exit");
+  const socks: Socket[] = [];
+  const open = async (n: number, want?: Parameters<typeof hello>[1]) => {
+    const pc = connect(join(g.dir, "screencast", device.files.stream_socket));
+    socks.push(pc);
+    await once(pc, "connect");
+    return watcher(pc, n, want);
+  };
+  try {
+    await g.until("startup", () => existsSync(g.ready));
+    const first = await open(1);
+    first.send();
+    await first.until(() => first.frames > 3, "the first watches");
+    const undisturbed = async (what: string) => {
+      const seen = first.frames;
+      await first.until(() => first.frames > seen + 20, `frames after ${what}: ${g.logText()}`);
+      assert.equal(first.done, undefined, what);
+    };
+    (await open(2)).sock.destroy();
+    await undisturbed("one that left without a word");
+    const brief = await open(3);
+    brief.sock.end(hello(3, { format: "h264" }));
+    brief.sock.destroy();
+    await pause(300);
+    await undisturbed("one that left after its HELO");
+    const silent = await open(4);
+    await undisturbed("a silent one");
+    const wrong = await open(5, { format: "h264", fps: 7 } as Parameters<typeof hello>[1]);
+    wrong.send();
+    await wrong.until(() => wrong.done !== undefined, `refused: ${g.logText()}`);
+    assert.match(wrong.done!, /scale and fps must be 0/);
+    await undisturbed("a refused one");
+    const drone = await open(7, { format: "nv12", scale: 4 });
+    drone.send();
+    await drone.until(() => drone.done !== undefined, `refused: ${g.logText()}`);
+    assert.match(drone.done!, /the cast runs the liveview for 1 viewers: ask for that, or stop them/);
+    await undisturbed("one that wants the other source");
+    await silent.until(() => silent.closed, "the silent one is closed after hello_s", NET.hello_s * 1000 + 2000);
+    await undisturbed("the silent one's end");
+    const last = await open(8);
+    last.send();
+    await last.until(() => last.frames > 3 && first.done !== undefined, `one that can be served takes it: ${g.logText()}`);
+    assert.equal(first.done, "a newer viewer took the USB stream");
+  } finally {
+    for (const c of socks) c.destroy();
+    bridge.kill();
+    await exited;
+  }
+});
 
 test("a PC on USB that stops reading, or never says HELO, makes way at once; alone it is given up after the stall time", { timeout: 40000 }, async () => {
   const g = goggles();
@@ -663,7 +721,7 @@ test("a PC on USB that stops reading, or never says HELO, makes way at once; alo
     stuck.sock.pause();
     await pause(1000);                                // the buffers are full: the bridge waits in a write
     const last = await next(3);
-    assert.match(g.logText(), /session ended: a newer viewer took the USB stream/);
+    await g.until("the stuck one is ended", () => g.logText().includes("session ended: a newer viewer took the USB stream"));
     last.sock.pause();
     const t0 = Date.now();
     assert.equal((await exited)[0], 0);

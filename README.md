@@ -132,8 +132,9 @@ resubscribe, and a new viewer starts at the next key frame. Every bridge, also o
 USB, watches its run directory for request files (`run/screencast/req-<writer>-<pid>-<n>`, one line
 `usb` or `net`, taken by renaming it away; one older than a minute is ignored). `usb` waits up to
 `first_client_s` for a link stream and again for HELO, then serves that PC as one more viewer
-without ending the others. One PC at a time has the link stream: the next one to open it takes its place, and the
-earlier one's `DONE` says so. `net` starts serving the network link (the log says why when it is not up). A
+without ending the others. One PC at a time has the link stream: another that opens it takes its place once it
+said HELO and the bridge can serve it beside that one (so not for the other source), and the earlier one's `DONE` says "a newer viewer took the USB stream". A program that is
+told so must not open the stream again by itself: two that do would take it from each other for ever. `net` starts serving the network link (the log says why when it is not up). A
 bridge with no network ends with its USB PC; one that serves the network stays. `bridge.lock` says
 `usb`, `net` or `usb+net`. A stop, or the link going, gives every viewer a `DONE` within `stop_ms`
 (2 s), after which no thread or descriptor of the bridge is left. Listeners for other transports
