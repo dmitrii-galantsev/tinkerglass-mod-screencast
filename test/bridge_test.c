@@ -5,6 +5,7 @@
  * second request with other settings ends the session. No PC is waited for when the ready marker
  * cannot be written, and STAT's interval ends when the source's counters were read. */
 #define _GNU_SOURCE
+#include <sys/eventfd.h>
 #include <assert.h>
 #include <limits.h>
 #include <signal.h>
@@ -44,7 +45,7 @@ static int fake_stream_listen(const char *mod) {
         errno = ECONNREFUSED;
         return -1;
     }
-    return open("/dev/null", O_RDONLY | O_CLOEXEC);
+    return eventfd(0, EFD_CLOEXEC);       /* never readable: no connection waits */
 }
 static int fake_stream_accept(int fd, int timeout_ms) {
     if (getenv("TG_TEST_REAL_STREAM")) return tg_stream_accept(fd, timeout_ms);

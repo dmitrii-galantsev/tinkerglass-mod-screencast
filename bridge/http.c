@@ -557,7 +557,7 @@ static void http_conn(int fd, const char *peer) {
     socklen_t ml = sizeof me;
     char ip[INET_ADDRSTRLEN] = "";
     if (getsockname(fd, (struct sockaddr *)&me, &ml) == 0 && me.sin_family == AF_INET) inet_ntop(AF_INET, &me.sin_addr, ip, sizeof ip);
-    io_t io = { fd, 0, 0, 0 };
+    io_t io = { .fd = fd };
     serve_one(&io, peer, ip);
     shutdown(fd, SHUT_WR);
     uint64_t end = now_us() + 200000u;

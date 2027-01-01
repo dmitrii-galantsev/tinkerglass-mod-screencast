@@ -23,7 +23,7 @@
  *
  * A network bridge serves one thread per connection (connections_max of them) and, on a `usb` request
  * file in its run directory, accepts the link stream and serves the PC that opens it as one
- * more viewer without ending the others; it stays while it serves the network. Wire format: bridge.h.
+ * more viewer without ending the others (the next PC to open the stream takes its place); it stays while it serves the network. Wire format: bridge.h.
  */
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
@@ -66,7 +66,7 @@
 #define CONFIG_MAX 4096
 #define NET_EXIT_MS (TG_NETWORK_API_HOLD_POLL_MS + TG_NETWORK_API_STOP_WAIT_MS)
 _Static_assert(NET_EXIT_MS + TG_LIMIT_SCREENCAST_TAKEOVER_S * 1000 <= TG_LIMIT_LINK_READY_MAX_MS, "a USB launch outwaits a network bridge");
-#define CLOSE_MS (TG_CAST_NET_STOP_MS / 4)       /* a stopped session's DONE: within the stop's grace, with close_stream */
+#define CLOSE_MS (TG_CAST_NET_STOP_MS / 4)       /* a stopped or replaced session's DONE: within the stop's grace, with close_stream */
 #define MAX_CONNS TG_CAST_NET_CONNECTIONS_MAX
 
 static FILE *g_log;
@@ -250,6 +250,11 @@ int stopping(void) { return g_exit; }
 
 /* ---- io and records ------------------------------------------------------------------------- */
 
+static int conn_waits(int ls) {
+    struct pollfd pf = { ls, POLLIN, 0 };
+    return ls > 0 && poll(&pf, 1, 0) == 1 && (pf.revents & POLLIN);
+}
+
 int io_write(io_t *io, const void *data, size_t n) {
     const uint8_t *p = data;
     const uint32_t stall_ms = io->stall_ms ? io->stall_ms : SEND_STALL_MS;
@@ -260,9 +265,9 @@ int io_write(io_t *io, const void *data, size_t n) {
         if (w > 0) { p += w; n -= (size_t)w; deadline = now_us() + (uint64_t)stall_ms * 1000ull; continue; }
         if (w < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) return -1;
         uint64_t t = now_us(), end = io->close_by && io->close_by < deadline ? io->close_by : deadline;
-        if (t >= end || (g_exit && !io->close_by)) return -1;
-        struct pollfd pf = { io->fd, POLLOUT, 0 };
-        poll(&pf, 1, (int)((end - t) / 1000) + 1);
+        if (t >= end || (!io->close_by && (g_exit || conn_waits(io->newer)))) return -1;
+        struct pollfd pf[2] = { { io->fd, POLLOUT, 0 }, { io->newer > 0 && !io->close_by ? io->newer : -1, POLLIN, 0 } };
+        poll(pf, 2, (int)((end - t) / 1000) + 1);
     }
     return 0;
 }
@@ -405,9 +410,9 @@ static int await_hello(conn_t *c, uint8_t body[SCREENCAST_HELO_BODY], uint64_t d
             rx_drop(c, c->rx_n - keep);
         }
         uint64_t t = now_us();
-        if (t >= deadline) return -1;
+        if (t >= deadline || conn_waits(c->io.newer)) return -1;
         uint64_t left = (deadline - t) / 1000 + 1;
-        if (rx_more(c, (int)(left < 100 ? left : 100)) < 0) return -1;     /* a stop is looked at every 100 ms */
+        if (rx_more(c, (int)(left < 100 ? left : 100)) < 0) return -1;     /* a stop or a newer PC is looked at every 100 ms */
     }
     return -1;
 }
@@ -501,7 +506,8 @@ static void session(conn_t *c) {
     uint8_t h[SCREENCAST_HELO_BODY];
     c->quit = 0;
     if (await_hello(c, h, now_us() + (uint64_t)c->helo_s * 1000000ull) < 0) {
-        vlog(g_exit ? "stopped" : "no PC within %d s", c->helo_s);
+        if (!g_exit && conn_waits(c->io.newer)) vlog("no HELO yet, and a newer PC opened the link stream");
+        else vlog(g_exit ? "stopped" : "no PC within %d s", c->helo_s);
         return;
     }
     uint32_t version = get32(h), nonce = get32(h + 4), pixfmt = get32(h + 8), scale = get32(h + 12), fps = get32(h + 16);
@@ -549,7 +555,7 @@ static void session(conn_t *c) {
     uint64_t bytes = 0, delay = 0, report = now_us() + 5000000u;
     uint32_t seq = 0;
     const char *end = "stopped";
-    while (!g_exit) {
+    while (!g_exit && !conn_waits(c->io.newer)) {
         if (handle_pc(c)) break;
         cast_counters(c->cv, &cnt);
         if (io_stat(&c->io, &c->acc, &cnt) < 0) { end = "the PC stopped reading"; break; }
@@ -585,9 +591,11 @@ static void session(conn_t *c) {
         status_update();
         return;
     }
+    const int replaced = conn_waits(c->io.newer);
     if (g_exit) end = "the bridge was stopped";
+    else if (replaced) end = "a newer viewer took the USB stream";
     vlog("session ended: %s", end);
-    if (g_exit) c->io.close_by = now_us() + CLOSE_MS * 1000ull;
+    if (g_exit || replaced) c->io.close_by = now_us() + CLOSE_MS * 1000ull;
     send_done(c, end);
     cast_leave(c->cv);
     c->cv = NULL;
@@ -829,7 +837,8 @@ static int take_over(void) {
  * open while the bridge runs: a host that opens the stream before the USB thread takes it waits in the backlog. */
 static int g_sls = -1;
 
-/* A PC on the link stream as one more viewer. Returns 0 when its session ended or no PC opened the stream,
+/* A PC on the link stream as one more viewer, until the next one opens it: the PC behind an open stream may be a
+ * program nobody watches any more, and the newest is the one somebody waits for. Returns 0 when its session ended or no PC opened the stream,
  * 1 when it never started. */
 static int usb_session(void) {
     if (g_sls < 0 && (g_sls = tg_stream_listen("screencast")) < 0) {
@@ -862,6 +871,7 @@ static int usb_session(void) {
     conn_t c;
     memset(&c, 0, sizeof c);
     c.io.fd = fd;
+    c.io.newer = g_sls;
     c.kind = "USB";
     c.helo_s = FIRST_CLIENT_S;
     snprintf(c.peer, sizeof c.peer, "USB");
@@ -880,7 +890,7 @@ static void *usb_thread(void *unused) {
         atomic_store(&g_usb_handback, 0);
         atomic_store(&g_usb_again, 0);
         rc = usb_session();
-    } while (rc == 0 && !g_exit && atomic_load(&g_usb_again));
+    } while (rc == 0 && !g_exit && (atomic_load(&g_usb_again) || conn_waits(g_sls)));
     atomic_store(&g_usb_rc, rc);
     atomic_store(&g_usb_running, 0);
     if (!g_exit) lock_mode_update();

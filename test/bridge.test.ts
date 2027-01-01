@@ -593,6 +593,88 @@ test("a usb request that arrives as the last PC leaves gets the next PC", { time
   }
 });
 
+/** A PC that opens the bridge's own link stream. */
+async function usbPc(g: ReturnType<typeof goggles>, nonce: number) {
+  const pc = connect(join(g.dir, "screencast", device.files.stream_socket));
+  await once(pc, "connect");
+  return watcher(pc, nonce);
+}
+
+for (const [name, kind] of [["a USB-only", "request"], ["a network", "tap"]] as const) {
+  test(`${name} bridge gives the link stream to the newest PC and tells the one before it`, { timeout: 30000 }, async () => {
+    const [port] = await freePorts(1);
+    const g = goggles();
+    g.save(port, null);
+    mkdirSync(join(g.dir, "screencast"));
+    const bridge = g[kind]({ TG_TEST_REAL_STREAM: "1" });
+    const exited = once(bridge, "exit");
+    const socks: Socket[] = [];
+    try {
+      await g.until("startup", () => existsSync(g.ready));
+      const net = kind === "tap" ? await viewer(port, 1) : null;
+      if (net) socks.push(net.sock);
+      let before: Watch | undefined;
+      for (const n of [2, 3, 4]) {
+        const u = await usbPc(g, n);
+        socks.push(u.sock);
+        writeFileSync(join(g.dir, `req-test-1-${n}`), "usb\n");
+        u.send();
+        await u.until(() => u.frames > 3, `PC ${n} gets frames: ${g.logText()}`);
+        if (before) assert.equal(before.done, "a newer viewer took the USB stream");
+        before = u;
+      }
+      if (net) {
+        const seen = net.frames;
+        await net.until(() => net.frames > seen + 5, "the network viewer watches on");
+        assert.equal(net.done, undefined);
+      }
+      await pause(300);
+      assert.equal(before!.done, undefined, "the newest stays");
+      before!.sock.write(quit());
+      await before!.until(() => before!.done === "the PC quit", "the last one leaves");
+      if (!net) assert.equal((await exited)[0], 0);
+    } finally {
+      for (const c of socks) c.destroy();
+      if (bridge.exitCode === null && bridge.signalCode === null) { bridge.kill(); await exited; }
+    }
+  });
+}
+
+test("a PC on USB that stops reading, or never says HELO, makes way at once; alone it is given up after the stall time", { timeout: 40000 }, async () => {
+  const g = goggles();
+  mkdirSync(join(g.dir, "screencast"));
+  const bridge = g.request({ TG_TEST_REAL_STREAM: "1", TG_TEST_FRAME_BYTES: "64000", TG_TEST_PERIOD_US: "12000" });
+  const exited = once(bridge, "exit");
+  const socks: Socket[] = [];
+  const next = async (n: number) => {
+    const u = await usbPc(g, n);
+    socks.push(u.sock);
+    u.send();
+    const t0 = Date.now();
+    await u.until(() => u.frames > 3, `PC ${n} gets frames: ${g.logText()}`);
+    assert.ok(Date.now() - t0 < 2500, `after ${Date.now() - t0} ms`);
+    return u;
+  };
+  try {
+    await g.until("startup", () => existsSync(g.ready));
+    socks.push((await usbPc(g, 1)).sock);             // opens the stream, says nothing
+    await pause(300);
+    const stuck = await next(2);
+    stuck.sock.pause();
+    await pause(1000);                                // the buffers are full: the bridge waits in a write
+    const last = await next(3);
+    assert.match(g.logText(), /session ended: a newer viewer took the USB stream/);
+    last.sock.pause();
+    const t0 = Date.now();
+    assert.equal((await exited)[0], 0);
+    assert.match(g.logText(), /session ended: the PC stopped reading/);
+    assert.ok(Date.now() - t0 < device.limits.screencast_send_stall_ms + 3000, `given up after ${Date.now() - t0} ms`);
+  } finally {
+    for (const c of socks) c.destroy();
+    if (bridge.exitCode === null && bridge.signalCode === null) { bridge.kill(); await exited; }
+  }
+});
+
 test("a USB-only bridge leaves when its PC does", { timeout: 20000 }, async () => {
   const g = goggles();
   const usb = await usbServer(join(g.dir, "usb.sock"));
