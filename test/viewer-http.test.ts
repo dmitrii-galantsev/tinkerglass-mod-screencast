@@ -34,7 +34,7 @@ async function play(engine: Engine, o: { name?: string; before?: string; hash?: 
     if (process.env.TG_VIEWER_SHOTS) await page.screenshot({ path: `${process.env.TG_VIEWER_SHOTS}/${engine}-${o.name ?? "plain"}.png` });
     const seen = await page.evaluate<{ secure: boolean; player: string; stat: string; faster: string | null }>(
       `({ secure: isSecureContext, player: document.documentElement.dataset.player, stat: document.getElementById("stat").textContent,
-        faster: document.getElementById("faster").hidden ? null : document.getElementById("faster").href })`);
+        faster: document.getElementById("notice").hidden ? null : document.getElementById("notice").href })`);
     return { ...seen, streams: server.requests.filter((r) => r.includes("/cast/stream")).length };
   } finally {
     await browser.close();
@@ -61,7 +61,9 @@ test("Chromium has no decoder on a plain page and plays with MediaSource", { ski
   assert.equal(r.secure, false);
   assert.equal(r.player, "mse", JSON.stringify(r));
   assert.match(r.stat, /MediaSource/);
-  assert.match(r.faster ?? "", new RegExp(`^${contract.viewer.secure_page}#goggles=${address}:\\d+$`));
+  const page = contract.viewer.secure_page;
+  if (page) assert.ok(r.faster?.startsWith(`${page}#goggles=${address}:`), String(r.faster));
+  else assert.equal(r.faster, null);
 });
 
 test("#mse skips the decoder", { skip }, async () => {

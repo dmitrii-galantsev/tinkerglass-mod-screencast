@@ -7,6 +7,8 @@ import type { CastRequestInit } from "../httpcast.ts";
 /** the hotspot's address */
 const HOTSPOT = "192.168.4.1";
 const PORT = contract.cast_net.http_port;
+/** This page's version: mod.json's, which a test holds it to. */
+export const VERSION = "0.10.5";
 
 export interface Goggles {
   /** "" when this page came from them */
@@ -31,12 +33,20 @@ export function goggles(at: { protocol: string; hash: string }): Goggles {
 
 /** The secure page for a browser that plays better there: Chrome, which allows it since 142. Null for all others,
  * for an app's built-in view, and where the decoder is here already. */
-export function securePage(at: { protocol: string; hostname: string; port: string }, userAgent: string, hasDecoder: boolean): string | null {
+export function securePage(at: { protocol: string; hostname: string; port: string }, userAgent: string, hasDecoder: boolean,
+  page = contract.viewer.secure_page): string | null {
   const chrome = Number(/Chrome\/(\d+)/.exec(userAgent)?.[1] ?? 0);
-  if (at.protocol !== "http:" || hasDecoder || chrome < 142 || / wv\)/.test(userAgent) || !isPrivate(at.hostname)) return null;
+  if (!page || at.protocol !== "http:" || hasDecoder || chrome < 142 || / wv\)/.test(userAgent) || !isPrivate(at.hostname)) return null;
   const port = at.port || "80";
   const here = port === String(PORT) ? at.hostname : `${at.hostname}:${port}`;
-  return here === HOTSPOT ? contract.viewer.secure_page : `${contract.viewer.secure_page}#goggles=${here}`;
+  return here === HOTSPOT ? page : `${page}#goggles=${here}`;
+}
+
+/** Whether the goggles are newer than this page: one kept from a site may be, where there is no internet to renew it. */
+export function outdated(theirs: string, ours = VERSION): boolean {
+  const [a, b] = [theirs, ours].map((v) => (/^\d+\.\d+\.\d+/.exec(v)?.[0] ?? "0.0.0").split(".").map(Number));
+  const i = a.findIndex((n, k) => n !== b[k]);
+  return i >= 0 && a[i] > b[i];
 }
 
 export type Permission = "granted" | "prompt" | "denied";

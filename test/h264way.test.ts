@@ -79,6 +79,21 @@ test("a decoder that has shown a picture may pause", () => {
   assert.equal(r.log.at(-1), "webcodecs 2");
 });
 
+test("a decoder that reports a failure while it is closed does not start MediaSource twice", () => {
+  const way = new H264Way(true, () => 0);
+  const log: string[] = [];
+  let decoder!: DecoderEvents;
+  const out = way.open({
+    webcodecs: (events) => { decoder = events; return { push: () => {}, close: () => events.failed("closed") }; },
+    media: () => { log.push("media"); return { push: () => {}, close: () => {} }; },
+    shown: () => {},
+    failed: (why) => log.push(`failed: ${why}`),
+  });
+  out.push(DATA, 1);
+  decoder.failed("no");
+  assert.deepEqual(log, ["media"]);
+});
+
 test("a decoder that ends with its stream is not given up", () => {
   const r = rig();
   r.open().close();

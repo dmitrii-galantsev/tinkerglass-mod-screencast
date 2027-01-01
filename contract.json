@@ -18,10 +18,10 @@
     "prefix": "req-"
   },
   "viewer": {
-    "$comment": "origins: the sites whose pages may read the bridge's HTTP answers (CORS), beside this computer's own (localhost). secure_page: where the same page lies over https, for Chrome, which has WebCodecs only there (web/viewer/remote.ts). The phone viewer page assets/viewer.html, built from web/viewer/ by tg dev viewer --dir, must fit this many bytes; the bridge refuses a larger asset.",
+    "$comment": "origins: the sites whose pages may read the bridge's HTTP answers (CORS), beside this computer's own (localhost). secure_page: where the same page lies over https, for Chrome, which has WebCodecs only there (web/viewer/remote.ts); its site has to be among the origins. Empty: the page does not mention it. The phone viewer page assets/viewer.html, built from web/viewer/ by tg dev viewer --dir, must fit this many bytes; the bridge refuses a larger asset.",
     "bytes": 131072,
-    "origins": ["https://tg.popi.tech", "https://tinkerglass.org"],
-    "secure_page": "https://tg.popi.tech/cast/"
+    "origins": ["https://tinkerglass.org"],
+    "secure_page": ""
   },
   "panel": {
     "$comment": "The bridge log the standalone panel reads to show the bridge's last reason when a launch fails; the platform contract's paths.run and files.bridge_log joined for run/screencast.",

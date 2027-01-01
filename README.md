@@ -216,11 +216,12 @@ median of 2 s. DJI's encoder before the bridge and the phone's screen are not in
 ### The secure page
 
 Chrome has its video decoder only on https pages. The same page on a site (`viewer.secure_page`) therefore plays there with
-WebCodecs and reads the stream from the goggles across the network. The goggles' own page shows Chrome from 142 on a line with the
-address for 20 s; other browsers do not see it, and an iPhone does not need it.
+WebCodecs and reads the stream from the goggles across the network. When it is set, the goggles' own page shows Chrome from 142 on
+a line with the address for 20 s; other browsers do not see it, and an iPhone does not need it.
 
 - **Publish:** `assets/viewer.html` as `index.html` and `web/secure/sw.js` beside it, in one folder over https. The worker keeps the
-  page, so that it opens on the hotspot, which has no internet. It must have been open once with internet.
+  page, so that it opens on the hotspot, which has no internet. It must have been open once with internet; when the goggles
+  are newer than the kept page, it asks for that again.
 - **Chrome asks once** whether the site may access other devices on the local network, and keeps the answer. That also lifts its
   ban on http from an https page, for private addresses only. The page asks `192.168.4.1`, or `#goggles=<private address>[:port]`.
 - **Who may read the picture:** of the web's sites those in `viewer.origins`, each after the person allowed it. Up to 0.10.3 it was

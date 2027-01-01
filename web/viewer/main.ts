@@ -16,14 +16,14 @@ import { addControls } from "./controls.ts";
 import { loadPrefs, pageStore, savePrefs, streamRequest } from "./prefs.ts";
 import { MsePlayer, NO_MEDIA_SOURCE, sourceKind } from "./mse.ts";
 import { reach } from "./ask.ts";
-import { goggles, securePage } from "./remote.ts";
+import { goggles, outdated, securePage } from "./remote.ts";
 import { keepPlaying, Watchdog, type ChipState } from "./session.ts";
 
 const FLUSH_MS = 100;
 /** up to this many pixels a picture is sent one frame per MP4 fragment */
 const SMALL_PICTURE = 1280 * 720;
 const INFO_EVERY_MS = 2000;
-const FASTER_MS = 20_000;
+const NOTICE_MS = 20_000;
 
 const byId = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
@@ -161,7 +161,21 @@ export function main(): void {
     const automatic = observeAutomatic(codecSwitch, fpsFallback, prefs, s, pixfmt, now, playing.info.fps);
     if (automatic) void playing.stop(`${SWITCH_WHY} ${automatic}`);
   };
-  const showCast = (c: CastInfo) => { viewers = c.viewers === 1 ? "1 viewer" : `${c.viewers} viewers`; redraw(); };
+  const notice = byId<HTMLAnchorElement>("notice");
+  const showNotice = (words: string, href = "") => {
+    text(notice, words);
+    if (href) notice.href = href;
+    notice.hidden = false;
+    setTimeout(() => { notice.hidden = true; }, NOTICE_MS);     // it lies on the picture
+  };
+  notice.addEventListener("click", (e) => e.stopPropagation());
+  let checked = false;
+  const checkVersion = (theirs: string) => {
+    if (!base || checked) return;
+    checked = true;
+    if (outdated(theirs)) showNotice("Open once with internet to update");
+  };
+  const showCast = (c: CastInfo) => { checkVersion(c.version); viewers = c.viewers === 1 ? "1 viewer" : `${c.viewers} viewers`; redraw(); };
 
   let fatal = false;
   /** a picture was shown on this page: errors after that are worth a reconnect, not the card */
@@ -300,14 +314,7 @@ export function main(): void {
     return;
   }
   const faster = securePage(location, navigator.userAgent, canDecodeH264());
-  if (faster) {
-    const link = byId<HTMLAnchorElement>("faster");
-    link.href = faster;
-    link.textContent = `Faster: open ${faster.replace("https://", "").split("#")[0]} (the first time with internet)`;
-    link.addEventListener("click", (e) => e.stopPropagation());
-    link.hidden = false;
-    setTimeout(() => { link.hidden = true; }, FASTER_MS);     // it lies on the picture
-  }
+  if (faster) showNotice(`Faster: open ${faster.replace("https://", "").split("#")[0]} (the first time with internet)`, faster);
   begin();
 }
 

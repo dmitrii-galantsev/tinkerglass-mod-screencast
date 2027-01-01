@@ -41,8 +41,10 @@ export class H264Way {
     let fed: number | null = null;
     let first: number | null = null;
     let closed = false;
+    let givenUp = false;            // closing the decoder may itself report a failure
     let media: H264Output | null = null;
     const giveUp = (why: string) => {
+      givenUp = true;
       this.way = "mse";
       decoder.close();
       ways.gaveUp?.(why);
@@ -50,12 +52,12 @@ export class H264Way {
     };
     const decoder = ways.webcodecs({
       shown: (ptsUs) => {
-        if (closed || media) return;
+        if (closed || givenUp) return;
         first ??= this.now();
         ways.shown(ptsUs);
       },
       failed: (why) => {
-        if (closed || media) return;
+        if (closed || givenUp) return;
         if (first !== null && this.now() - first >= TRIAL_MS) ways.failed(why);
         else giveUp(why);
       },
