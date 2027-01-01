@@ -16,6 +16,9 @@ export const ASKED: Words = ["Press Allow when the browser asks", "It asks wheth
 export const BLOCKED: Words = ["This site may not reach your goggles", "Tap the icon beside the address, open the permissions and allow local network access."];
 export const SILENT: Words = ["No answer from the goggles yet", "The picture comes by itself once they answer. Is this device on the goggles' Wi-Fi, and Screen Cast on? On a phone, turn mobile data off, or choose to stay connected when it says that the Wi-Fi has no internet. Not every browser lets a site reach them: Chrome does, from version 142."];
 
+/** For a browser that does not tell its permission: nothing goes on by itself there. */
+export const AGAIN: Words = ["No answer from the goggles", "If you have just pressed Allow, connect again. Otherwise: is this device on the goggles' Wi-Fi, and Screen Cast on? On a phone, turn mobile data off. Not every browser lets a site reach them: Chrome does, from version 142."];
+
 export interface AskDeps {
   permission: () => Promise<Permission>;
   /** one request: whether the goggles answered within ms */
@@ -23,13 +26,15 @@ export interface AskDeps {
   /** shows the words and a button; resolves when it is pressed */
   show: (words: Words) => Promise<void>;
   sleep: (ms: number) => Promise<void>;
+  /** resolves once the page is in view */
+  visible: () => Promise<void>;
 }
 
 /** Resolves once the goggles have answered. A failed request says nothing while the browser's question is open: the
  * browser connects before it asks, and the bridge drops a connection that stays silent for http_head_ms. So the
- * permission is watched instead. A question the person closed comes back only with the button. */
+ * permission is watched instead. Only the button makes a request that may bring up the question. */
 export async function untilAnswered(d: AskDeps): Promise<void> {
-  let asking = false;
+  let asking = false;       // the button was pressed
   let shown: Words | null = null;
   let pressed = Promise.resolve();
   const show = (words: Words) => {
@@ -37,28 +42,34 @@ export async function untilAnswered(d: AskDeps): Promise<void> {
     shown = words;
     pressed = d.show(words).then(() => { asking = true; shown = null; });
   };
+  const sleep = (ms: number) => d.sleep(ms).then(d.visible);
   for (;;) {
+    await d.visible();
     const state = await d.permission();
     if (state === "granted") {
+      asking = false;
       if (await d.answers(ANSWER_MS, new AbortController().signal)) return;
       if (await d.permission() === state) show(SILENT);
     } else if (state === "denied") {
+      asking = false;
       show(BLOCKED);
     } else if (!asking) {
       if (!shown) show(WELCOME);
     } else {
-      asking = state === "unknown";     // without a permission to watch it goes on trying
+      asking = false;
       show(ASKED);
       const attempt = new AbortController();
       let over = false;
       const answered = d.answers(PERSON_MS, attempt.signal).finally(() => { over = true; });
-      while (!over && await d.permission() === state) await Promise.race([answered, d.sleep(LOOK_MS)]);
+      while (!over && !asking && await d.permission() === state) await Promise.race([answered, pressed, sleep(LOOK_MS)]);
       if (over && await answered) return;
       attempt.abort();
+      if (asking) continue;
+      if (state === "unknown") show(AGAIN);
     }
     const now = await d.permission();
     if (now !== state) continue;
-    await Promise.race([pressed, d.sleep(now === "granted" || now === "unknown" ? RETRY_MS : LOOK_MS)]);
+    await Promise.race([pressed, sleep(now === "granted" ? RETRY_MS : LOOK_MS)]);
   }
 }
 
@@ -86,6 +97,15 @@ export async function reach(card: HTMLElement, { base, init }: Goggles): Promise
     answers: (ms, signal) => castState(base, { init: { ...init, signal: AbortSignal.any([signal, AbortSignal.timeout(ms)]) } }).then(() => true, () => false),
     show,
     sleep: (ms) => new Promise((ok) => setTimeout(ok, ms)),
+    visible: () => new Promise((ok) => {
+      const look = () => {
+        if (document.hidden) return;
+        document.removeEventListener("visibilitychange", look);
+        ok();
+      };
+      document.addEventListener("visibilitychange", look);
+      look();
+    }),
   });
   card.hidden = true;
 }

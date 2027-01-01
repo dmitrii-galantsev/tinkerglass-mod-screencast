@@ -224,7 +224,7 @@ does not need it.
   page, so that it opens on the hotspot, which has no internet. It must have been open once with internet; when the goggles
   are newer than the kept page, it asks for that again.
 - **Chrome asks once** whether the site may access other devices on the local network, and keeps the answer. The page
-  waits for it however long it takes, and connects by itself. That also lifts its
+  waits for it however long it takes, and connects by itself; a browser that does not tell its permission needs a second press then. That also lifts its
   ban on http from an https page, for private addresses only. The page asks `192.168.4.1`, or `#goggles=<private address>[:port]`.
 - **Try it without a site:** the two files behind any web server on `http://localhost`, which is a secure page too. The bridge's own
   page does not open there: the bridge answers only to its address.
