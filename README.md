@@ -191,7 +191,7 @@ Screen Cast panel watches over USB or the bridge's HTTP stream, and browsers use
   `viewers_max` and appear in the status file as `web`. Every answer requires `Host` to be the
   link's address (else `421`), accepts only `GET` (`405`), answers `404` for other paths, and
   drops a head over `http_head_bytes` (2048) or slower than `http_head_ms` (2 s). CORS is echoed
-  only for `https://` origins and `http://localhost` / `http://127.0.0.1`. While the listener is
+  only for the sites in `viewer.origins` ([contract.json](contract.json)) and `http://localhost` / `http://127.0.0.1`. While the listener is
   bound the bridge writes `run/screencast/portal` (the port it really is bound to) for the captive
   portal and removes it when the listener closes. Home's waiting line is `http://<address> or tg run
   screencast --discover`, with `:<http_port>` unless the Network mod reports `portal=`.
@@ -212,6 +212,22 @@ with MediaSource by itself, without a new connection, until it is loaded again. 
 The line at the bottom says which way plays (`JPEG`, `WebCodecs` or `MediaSource`), the pictures a second, the bitrate and the
 delay. The delay runs from the moment the bridge got the picture to its drawing, for MediaSource to its play position, as the
 median of 2 s. DJI's encoder before the bridge and the phone's screen are not in it.
+
+### The secure page
+
+Chrome has its video decoder only on https pages. The same page on a site (`viewer.secure_page`) therefore plays there with
+WebCodecs and reads the stream from the goggles across the network. The goggles' own page shows Chrome from 142 on a line with the
+address for 20 s; other browsers do not see it, and an iPhone does not need it.
+
+- **Publish:** `assets/viewer.html` as `index.html` and `web/secure/sw.js` beside it, in one folder over https. The worker keeps the
+  page, so that it opens on the hotspot, which has no internet. It must have been open once with internet.
+- **Chrome asks once** whether the site may access other devices on the local network, and keeps the answer. That also lifts its
+  ban on http from an https page, for private addresses only. The page asks `192.168.4.1`, or `#goggles=<private address>[:port]`.
+- **Who may read the picture:** of the web's sites those in `viewer.origins`, each after the person allowed it. Up to 0.10.3 it was
+  every https site. Programs and people on the same network are not held back by this: see Security.
+- **A phone and mobile data:** Android sends everything over mobile data while the Wi-Fi has no internet, and then neither page
+  reaches the goggles. Turn mobile data off, or choose to stay connected (on a sign-in window: use this network as it is).
+  Android 17 may also want "Nearby devices" allowed for Chrome.
 
 Changing `port`, `discovery`, `discovery_port` or `http_port` while serving updates the listeners without
 restarting the session or interrupting a connected viewer; `run/screencast/portal` follows the HTTP port.

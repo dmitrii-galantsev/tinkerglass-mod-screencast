@@ -15,12 +15,15 @@ import { CodecSwitch, endedForSwitch, FpsFallback, observeAutomatic, SWITCH_WHY 
 import { addControls } from "./controls.ts";
 import { loadPrefs, pageStore, savePrefs, streamRequest } from "./prefs.ts";
 import { MsePlayer, NO_MEDIA_SOURCE, sourceKind } from "./mse.ts";
+import { reach } from "./ask.ts";
+import { goggles, securePage } from "./remote.ts";
 import { keepPlaying, Watchdog, type ChipState } from "./session.ts";
 
 const FLUSH_MS = 100;
 /** up to this many pixels a picture is sent one frame per MP4 fragment */
 const SMALL_PICTURE = 1280 * 720;
 const INFO_EVERY_MS = 2000;
+const FASTER_MS = 20_000;
 
 const byId = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
@@ -102,6 +105,8 @@ export function main(): void {
   const statLine = byId("stat");
   const card = byId("card");
   const setChip = (state: ChipState, words: string) => { chip.dataset.state = state; text(chip, words); };
+  const from = goggles(location);
+  const { base, init } = from;
 
   // #mse skips WebCodecs, to compare the two on one browser. The analog source's JPEG frames need
   // neither: they are drawn with createImageBitmap on the canvas.
@@ -249,8 +254,8 @@ export function main(): void {
     const info = setInterval(() => {
       const stuck = watchdog.check(shownPts());
       if (stuck) void cast.stop(stuck);
-      void castState().then(showCast, () => {});
-      void pingDevice().then((p) => sync.add(p), () => {});
+      void castState(base, { init }).then(showCast, () => {});
+      void pingDevice(base, { init }).then((p) => sync.add(p), () => {});
       const pts = shownPts();
       // MediaSource reports no picture of its own: its play position is looked at now
       const ms = delays.length || pts === null ? median(delays) : age(pts);
@@ -258,8 +263,8 @@ export function main(): void {
       delay = ms === null ? "" : `delay ${delayText(ms)}`;
       redraw();
     }, INFO_EVERY_MS);
-    void castState().then(showCast, () => {});
-    void pingDevice().then((p) => sync.add(p), () => {});
+    void castState(base, { init }).then(showCast, () => {});
+    void pingDevice(base, { init }).then((p) => sync.add(p), () => {});
     try {
       return await cast.ended;
     } finally {
@@ -278,16 +283,32 @@ export function main(): void {
     void current?.stop(`${SWITCH_WHY} the picked settings`);
   });
 
-  void keepPlaying({
-    open: () => openHttpCast({ source: "auto", ...streamRequest(prefs, { codec: codecSwitch.codec, fps: fpsFallback.fps }) }),
+  const begin = () => void keepPlaying({
+    open: () => openHttpCast({ ...from, source: "auto", ...streamRequest(prefs, { codec: codecSwitch.codec, fps: fpsFallback.fps }) }),
     play,
-    state: () => castState(),
+    state: () => castState(base, { init }),
     sleep: (ms) => new Promise((ok) => setTimeout(ok, ms)),
     visible: () => visible,
     chip: setChip,
     stopped: () => fatal,
     again: endedForSwitch,
   });
+
+  if (base) {
+    void navigator.serviceWorker?.register("./sw.js").catch(() => {});
+    void reach(card, from).then(begin);
+    return;
+  }
+  const faster = securePage(location, navigator.userAgent, canDecodeH264());
+  if (faster) {
+    const link = byId<HTMLAnchorElement>("faster");
+    link.href = faster;
+    link.textContent = `Faster: open ${faster.replace("https://", "").split("#")[0]} (the first time with internet)`;
+    link.addEventListener("click", (e) => e.stopPropagation());
+    link.hidden = false;
+    setTimeout(() => { link.hidden = true; }, FASTER_MS);     // it lies on the picture
+  }
+  begin();
 }
 
 function showCard(card: HTMLElement, title: string, advice: string) {

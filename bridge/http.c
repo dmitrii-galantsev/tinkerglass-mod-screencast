@@ -203,10 +203,12 @@ static int host_ok(const char *h, size_t n, const char *ip) {
     return h[il] == ':' && n - il - 1 <= 5 && all_digits(h + il + 1, n - il - 1);
 }
 
-/* https://<anything>, or http://localhost or http://127.0.0.1 with or without a port. */
+/* One of the contract's sites, or http://localhost or http://127.0.0.1 with or without a port. */
 static int cors_ok(const char *o, size_t n) {
     if (n == 0 || n >= ORIGIN_MAX || !printable(o, n)) return 0;
-    if (n > 8 && !memcmp(o, "https://", 8)) return 1;
+    static const char *const sites[] = TG_VIEWER_ORIGINS;
+    for (int i = 0; i < TG_VIEWER_ORIGINS_COUNT; i++)
+        if (strlen(sites[i]) == n && !memcmp(o, sites[i], n)) return 1;
     static const char local[] = "http://localhost", loop[] = "http://127.0.0.1";
     size_t at;
     if (n >= sizeof local - 1 && !memcmp(o, local, sizeof local - 1)) at = sizeof local - 1;

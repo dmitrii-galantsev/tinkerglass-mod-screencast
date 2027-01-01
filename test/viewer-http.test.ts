@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { networkInterfaces } from "node:os";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
+import contract from "../contract.json" with { type: "json" };
 import { fixtureUnits, startViewerServer, type ViewerServerOptions } from "./viewer_server.ts";
 
 interface Page {
@@ -31,8 +32,9 @@ async function play(engine: Engine, o: { name?: string; before?: string; hash?: 
     await page.goto(`http://${address}:${server.port}/${o.hash ?? ""}`);
     await page.waitForFunction(`document.getElementById("chip").textContent === "live" && /delay \\d/.test(document.getElementById("stat").textContent)`, null, { timeout: 20_000 });
     if (process.env.TG_VIEWER_SHOTS) await page.screenshot({ path: `${process.env.TG_VIEWER_SHOTS}/${engine}-${o.name ?? "plain"}.png` });
-    const seen = await page.evaluate<{ secure: boolean; player: string; stat: string }>(
-      `({ secure: isSecureContext, player: document.documentElement.dataset.player, stat: document.getElementById("stat").textContent })`);
+    const seen = await page.evaluate<{ secure: boolean; player: string; stat: string; faster: string | null }>(
+      `({ secure: isSecureContext, player: document.documentElement.dataset.player, stat: document.getElementById("stat").textContent,
+        faster: document.getElementById("faster").hidden ? null : document.getElementById("faster").href })`);
     return { ...seen, streams: server.requests.filter((r) => r.includes("/cast/stream")).length };
   } finally {
     await browser.close();
@@ -51,6 +53,7 @@ test("WebKit plays with WebCodecs on a plain page", { skip }, async () => {
   assert.equal(r.secure, false);
   assert.equal(r.player, "webcodecs", JSON.stringify(r));
   assert.match(r.stat, /WebCodecs/);
+  assert.equal(r.faster, null, "nothing better to offer");
 });
 
 test("Chromium has no decoder on a plain page and plays with MediaSource", { skip }, async () => {
@@ -58,6 +61,7 @@ test("Chromium has no decoder on a plain page and plays with MediaSource", { ski
   assert.equal(r.secure, false);
   assert.equal(r.player, "mse", JSON.stringify(r));
   assert.match(r.stat, /MediaSource/);
+  assert.match(r.faster ?? "", new RegExp(`^${contract.viewer.secure_page}#goggles=${address}:\\d+$`));
 });
 
 test("#mse skips the decoder", { skip }, async () => {

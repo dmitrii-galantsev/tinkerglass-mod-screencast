@@ -331,11 +331,12 @@ test("anything but GET is 405 (OPTIONS included), an unknown path is 404, a malf
   });
 });
 
-test("CORS: https:// anything and http://localhost or 127.0.0.1 with any port are echoed with Vary; nothing else", async () => {
+test("CORS: the contract's sites and http://localhost or 127.0.0.1 with any port are echoed with Vary; nothing else", async () => {
   await withBridge(async (g) => {
-    const echoed = ["https://x.example", "https://dmitrii-galantsev.github.io", "https://1.2.3.4:8443", "http://localhost", "http://localhost:5173", "http://127.0.0.1",
+    const site = contract.viewer.origins[0];
+    const echoed = [...contract.viewer.origins, "http://localhost", "http://localhost:5173", "http://127.0.0.1",
       "http://127.0.0.1:47802", "http://localhost:1"];
-    const refused = ["http://evil.example", "http://localhost.evil.example", "http://localhost.evil.example:80", "http://127.0.0.1.evil.example", "http://localhostx",
+    const refused = ["https://x.example", `${site}.evil.example`, `${site}:8443`, `${site}/`, site.slice(0, -1), site.replace("https", "http"), "http://evil.example", "http://localhost.evil.example", "http://localhost.evil.example:80", "http://127.0.0.1.evil.example", "http://localhostx",
       "http://localhost:", "http://localhost:80x", "http://localhost:123456", "http://localhost/", "http://localhost:80/path", "http://127.0.0.10", "http://[::1]:80",
       "https://", "http://", "null", "", "HTTPS://x.example", "HTTP://localhost", "ftp://localhost", "file://", "http://evil.example#https://x",
       `https://${"a".repeat(260)}`];
@@ -351,7 +352,7 @@ test("CORS: https:// anything and http://localhost or 127.0.0.1 with any port ar
       assert.equal(a.headers.has("vary"), false);
     }
     for (const path of ["/api/cast", "/", "/nothing"]) {
-      assert.equal((await get(g, path, { origin: "https://x.example" })).headers.get("access-control-allow-origin"), "https://x.example", path);
+      assert.equal((await get(g, path, { origin: site })).headers.get("access-control-allow-origin"), site, path);
     }
     // an Origin with a control character is no Origin: the head is malformed, nothing is echoed
     const r = await raw(g.http, `GET /api/ping HTTP/1.1\r\nHost: ${loop}\r\nOrigin: https://x\x01y\r\n\r\n`);

@@ -34,7 +34,9 @@ test("the page is one self-contained black page with a video and one chip", () =
   assert.equal((html.match(/<script/g) ?? []).length, 1, "one inlined script");
   assert.ok(!/<script[^>]+src=/.test(html), "nothing to fetch for the script");
   assert.ok(!html.includes("\u2014"), "no em dash");
-  assert.ok(!/https?:\/\//.test(html), "no link out of the page");
+  const links = new Set(html.match(/https?:\/\/[\w.-]+/g));
+  for (const ours of contract.viewer.origins) links.delete(ours);     // the contract is in the page: CORS and the secure page
+  assert.deepEqual([...links], [], "no link out of the page");
 });
 
 test("the test server serves the page at / and refuses the rest cleanly", async () => {
