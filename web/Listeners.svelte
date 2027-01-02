@@ -5,7 +5,7 @@
   import manifest from "../mod.json" with { type: "json" };
   import { portError } from "./settings.ts";
 
-  type Port = "port" | "discovery_port";
+  type Port = "port" | "discovery_port" | "http_port";
   let { client }: { client: PanelClient } = $props();
   const c = manifest.config;
   let stored = $state<Record<string, string>>({});
@@ -60,7 +60,7 @@
 </script>
 
 <div class="stack tight listeners">
-  {#each [["port", c.port], ["discovery_port", c.discovery_port]] as const as [k, f] (k)}
+  {#each [["port", c.port], ["discovery_port", c.discovery_port], ["http_port", c.http_port]] as const as [k, f] (k)}
     {@const error = typed[k] !== undefined ? portError(typed[k]!) : null}
     <label class="small">{f.label}
       <input id="screencast-{k}" type="text" inputmode="numeric" value={value(k)} disabled={locked} aria-invalid={!!error}

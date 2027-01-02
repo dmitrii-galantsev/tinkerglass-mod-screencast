@@ -1,5 +1,6 @@
 // Decodes the liveview source's H.264 access units with WebCodecs and draws them on a canvas.
 import type { AccessUnit } from "./h264.ts";
+import { JpegPlayer } from "./jpeg.ts";
 
 /** Can this browser decode H.264 at all (WebCodecs)? */
 export const canDecodeH264 = () => typeof VideoDecoder !== "undefined" && typeof EncodedVideoChunk !== "undefined";
@@ -37,9 +38,22 @@ export class H264Player {
     this.events.shown?.(frame.timestamp);
   }
 
+  /** The stream's codec, or the same with the level 1080p50 fits: a decoder may refuse the goggles' 5.2 by name only. */
+  private async supported(codec: string): Promise<VideoDecoderConfig | null> {
+    for (const c of [codec, `${codec.slice(0, -2)}2a`]) {
+      const config: VideoDecoderConfig = { codec: c, optimizeForLatency: true };
+      if ((await VideoDecoder.isConfigSupported(config)).supported) return config;
+    }
+    return null;
+  }
+
   private async configure(codec: string) {
-    const config: VideoDecoderConfig = { codec, optimizeForLatency: true };
-    if (!(await VideoDecoder.isConfigSupported(config)).supported) {
+    if (!canDecodeH264()) {
+      this.fail(H264_UNSUPPORTED);
+      return;
+    }
+    const config = await this.supported(codec);
+    if (!config) {
       this.fail(`This browser cannot decode H.264 ${codec}. Use another browser, or tg run screencast --source=liveview.`);
       return;
     }
@@ -71,7 +85,12 @@ export class H264Player {
     if (this.pending) { this.events.skipped?.(); return; }      // the decoder is being (re)configured: the next key frame starts it
     if (au.codec && au.codec !== this.codec) {
       this.pending = true;
-      try { await this.configure(au.codec); } finally { this.pending = false; }
+      try {
+        await this.configure(au.codec);
+      } catch (e) {
+        this.closeDecoder();
+        this.fail(`the H.264 decoder did not start: ${(e as Error).message}`);
+      } finally { this.pending = false; }
       // frames that came during the setup were dropped: this key frame is no longer the next one,
       // so start over at the next
       this.waitKey = true;
@@ -95,5 +114,32 @@ export class H264Player {
   close() {
     this.closed = true;
     this.closeDecoder();
+  }
+}
+
+/** One canvas player for either source: H.264 access units (WebCodecs) or, when au is null, the
+ * analog source's JPEG frames. Both draw on the same canvas. */
+export class CastPlayer {
+  private h264: H264Player | null = null;
+  private jpeg: JpegPlayer | null = null;
+
+  constructor(private canvas: HTMLCanvasElement, private fail: (why: string) => void, private events: PlayerEvents = {}) {}
+
+  get queue() { return this.h264?.queue ?? this.jpeg?.queue ?? 0; }
+
+  push(data: Uint8Array, ptsUs: number, au: AccessUnit | null): void | Promise<void> {
+    if (!au) {
+      this.jpeg ??= new JpegPlayer(this.canvas, this.fail, this.events);
+      return this.jpeg.push(data, ptsUs);
+    }
+    this.h264 ??= new H264Player(this.canvas, this.fail, this.events);
+    return this.h264.push(data, ptsUs, au);
+  }
+
+  close(): void {
+    this.h264?.close();
+    this.jpeg?.close();
+    this.h264 = null;
+    this.jpeg = null;
   }
 }

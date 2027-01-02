@@ -31,8 +31,8 @@ static int f_receiver_release(void *rx) { (void)rx; return 0; }
 static uint8_t g_fb[0x100], g_planes[4 * 4 * 3 / 2];
 static int f_get_fb(void *buf, void **fb) { (void)buf; *fb = g_fb; return 0; }
 static uint64_t g_copy_us;             /* how long the fake copy takes */
-static int g_map_fails;
-static int f_mem_map(uint64_t h, void **va) { (void)h; *va = g_planes; g_clock += g_copy_us; return g_map_fails ? -1 : 0; }
+static int g_map_fails, g_release_in_copy;
+static int f_mem_map(uint64_t h, void **va) { (void)h; *va = g_planes; g_clock += g_copy_us; if (g_release_in_copy) g_gen++; return g_map_fails ? -1 : 0; }
 static int f_mem_unmap(uint64_t h) { (void)h; return 0; }
 struct mdc_api mdc = { f_connect, f_disconnect, f_get_channel, f_create_receiver, f_receiver_release, NULL, f_get_fb,
                        f_mem_map, f_mem_unmap };
@@ -40,16 +40,33 @@ int mdc_load(char *why, size_t n) { (void)why; (void)n; return 0; }
 
 static void put(int off, uint32_t v) { memcpy(g_fb + off, &v, 4); }
 
-static uint64_t g_pts;                  /* the stamp of the frame frame_at queued */
+/* the fan-out, as far as drone.c uses it: the last published frame */
+static cast_frame *g_last;
+cast_frame *cast_frame_new(size_t n) {
+    cast_frame *f = malloc(sizeof *f + n);
+    assert(f);
+    atomic_init(&f->refs, 1);
+    f->n = n;
+    return f;
+}
+void cast_publish(cast_frame *f) { if (g_last) free(g_last); g_last = f; }
+void cast_unref(cast_frame *f) { if (f && atomic_fetch_sub(&f->refs, 1) == 1) free(f); }
+void cast_source_died(const char *why) { (void)why; }
 
-/* a callback at fake time t; 1 when its frame was queued */
+static uint64_t g_pts;                  /* the stamp of the frame frame_at published */
+
+/* a callback at fake time t; 1 when its frame was published, whole: a key frame of the shape asked for */
 static int frame_at(uint64_t t) {
     g_clock = t;
+    g_last = NULL;
     on_buffer(NULL, NULL, 0, NULL);
-    dframe_t f;
-    int r = drone_next(&f, 0);
-    if (r == 1) { g_pts = f.pts_us; free(f.data); }
-    return r == 1;
+    if (!g_last) return 0;
+    assert(g_last->key && g_last->w == 4 / g_scale / 2 * 2 && g_last->n == (size_t)g_last->w * g_last->h * 3 / 2);
+    assert(g_scale != 1 || !memcmp(g_last->data, g_planes, g_last->n));    /* the one copy is the picture */
+    g_pts = g_last->pts_us;
+    free(g_last);
+    g_last = NULL;
+    return 1;
 }
 
 /* N+2 frames never fit in N/fps seconds (N up to 30), measured against the requested rate: at
@@ -62,6 +79,7 @@ static int burst_ok(const uint64_t *got, int n, int fps) {
 }
 
 int main(void) {
+    for (size_t i = 0; i < sizeof g_planes; i++) g_planes[i] = (uint8_t)(i + 1);
     put(FB_FORMAT, FMT_NV12);
     put(FB_W, 4);
     put(FB_H, 4);
@@ -115,6 +133,20 @@ int main(void) {
     assert(!frame_at(300000001u));
     g_map_fails = 0;
     assert(frame_at(300000002u) && !frame_at(300000003u));
+    /* a closed source, or a callback of a released subscription, publishes nothing */
+    g_period_us = period_us(1);
+    g_next_us = 0;
+    assert(frame_at(400000000u));
+    g_open = 0;
+    assert(!frame_at(500000000u));
+    /* the subscription is released while a callback copies: its frame is not published into the next one */
+    g_open = 1;
+    g_next_us = 0;
+    g_release_in_copy = 1;
+    assert(!frame_at(600000000u));
+    g_release_in_copy = 0;
+    g_next_us = 0;
+    assert(frame_at(700000000u));
     g_open = 0;
     g_clock = 0;
 

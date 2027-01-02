@@ -36,7 +36,13 @@ it needs a browser that has them, e.g. Chrome or Edge, and says so when it does 
 the bridge through the control link and read its link stream, so the mods must be running. The
 panel works over a USB link interface in the tinkerglass USB mode or over ADB; `tg run screencast`
 needs the USB mode and takes the second link interface when it is free, leaving the first to the
-web app. On the goggles, More → tinkerglass → Mods → Screen Cast
+web app.
+
+The Goggles N3 (firmware 01.00.1500) have no Wi-Fi, so nothing under "Over the network" applies to them. What
+the default source shows there depends on **Camera View Recording** in DJI's settings: on, the whole screen with
+the OSD; off, the drone's picture alone, so without a drone there is no picture ("no frame within 4 s").
+
+On the goggles, More → tinkerglass → Mods → Screen Cast
 opens its page; OK on its **Screen Cast** switch starts the bridge too: a PC then has 30 s to connect.
 
 `--tcp` listens on 127.0.0.1 only, but every program and every user account on this computer
@@ -115,6 +121,31 @@ them rather than a fake one.
   address and port (blue), casting (green, with the stream format beside each viewer). It removes the file when it exits; the switch
   on its page is on while the file's `pid` lives.
 
+## Several viewers
+
+A network bridge serves its viewers from one process and one subscription: each TCP connection
+gets a thread from `connections_max` (8) and reads the frames from a shared ring of reference-counted
+frames (`bridge/fanout.c`). `viewers_max` network viewers (4) watch at once, and a USB PC is one
+more. A slow viewer jumps to the next key frame alone, counted in its own `dropped`; the source
+stays open `linger_ms` (2 s) after the last viewer leaves, so a reconnecting page does not
+resubscribe, and a new viewer starts at the next key frame. Every bridge, also one that serves only
+USB, watches its run directory for request files (`run/screencast/req-<writer>-<pid>-<n>`, one line
+`usb` or `net`, taken by renaming it away; one older than a minute is ignored). `usb` waits up to
+`first_client_s` for a link stream and again for HELO, then serves that PC as one more viewer
+without ending the others. One PC at a time has the link stream: another that opens it takes its place once it
+said HELO and the bridge can serve it beside that one (so not for the other source), and the earlier one's `DONE` says "a newer viewer took the USB stream". A program that is
+told so must not open the stream again by itself: two that do would take it from each other for ever. `net` starts serving the network link (the log says why when it is not up). A
+bridge with no network ends with its USB PC; one that serves the network stays. `bridge.lock` says
+`usb`, `net` or `usb+net`. A stop, or the link going, gives every viewer a `DONE` within `stop_ms`
+(2 s), after which no thread or descriptor of the bridge is left. Listeners for other transports
+(the HTTP viewer page) come from `bridge_listen` (`bridge/bridge.h`): bound on the link's address
+by the same loop, moved on a config change, closed with the link, their connections served from the
+same `connections_max`. The `status` file lists every viewer (`viewer=<address>\t<format> <USB|TCP|web>`)
+and its `value` is `USB`, `LAN` or `USB + LAN`. One source at a time: a drone (NV12) viewer is
+refused while the liveview runs and the other way round. NV12 viewers share one shape (the first
+fixes scale and fps, `nv12_viewers_max` 2). A new viewer is refused below `mem_floor_mb` (32 MB)
+of `MemAvailable`.
+
 ## Over the network
 
 The link is the [Network mod](https://github.com/tinkerglass-org/tinkerglass-mod-network/blob/main/README.md)'s (Screen Cast requires it: a build or install
@@ -130,10 +161,14 @@ you to switch off. When the Network mod no longer holds that link (taken down, r
 given up to DJI's own Wi-Fi, which may keep the address), the bridge closes its listeners and
 ends the session. After 30 minutes without a casting PC or a discovery request on the link the
 bridge exits. A tap in the menu serves the network; a launch request (`tg run screencast` without
-`--host` or `--discover`, the panel, `tg dev open`) starts the bridge for USB, replacing a running
-one, unless it carries an argument: `--network` serves the network link and fails, without falling
-back to USB, when the link is not up; `--stop` only stops a running bridge. `tg run screencast --serve`
-and `--stop` send those requests over USB or ADB, so a cast can be started and ended from a script:
+`--host` or `--discover`, the panel, `tg dev open`) starts the bridge for USB, unless it carries an
+argument: `--network` serves the network link and fails, without falling back to USB, when the link
+is not up; `--stop` only stops a running bridge. The panel and `tg run screencast` launch without
+replacing: when a bridge already runs they write a `usb` request file for it instead, and
+`tg run screencast --serve` writes `net` to a running bridge (its USB viewer stays). A launch that does
+replace (an older host) still takes over a running bridge, as before, and ends its viewers.
+`tg run screencast --serve` and `--stop` send those requests over USB or ADB, so a cast can be started and
+ended from a script:
 
 ```sh
 tg network --mode=hotspot --ap_psk='a long passphrase'  # or --mode=join --ssid=home --psk='…'
@@ -145,12 +180,65 @@ tg run screencast --serve                               # start the network cast
 tg run screencast --stop                                # end it (a watching PC gets DONE; the link stays up)
 ```
 
-A web page cannot play the network stream (a browser opens no raw TCP or UDP connections):
-`tg run screencast` receives it (ffplay, `--tcp` for OBS, `--out` to record); the panel's own viewer
-always uses USB.
+A web page cannot play the TCP stream (a browser opens no raw TCP or UDP connections):
+`tg run screencast` receives it (ffplay, `--tcp` for OBS, `--out` to record). The standalone
+Screen Cast panel watches over USB or the bridge's HTTP stream, and browsers use the HTTP stream
+("Phones in the browser" below).
 
-Changing `port`, `discovery` or `discovery_port` while serving updates the listeners without
-restarting the session or interrupting a connected viewer. The panel saves a port only when it is
+- **In a browser** (`bridge/http.c`, port `http_port`, 47802, on the link's address): the bridge
+  answers read-only HTTP, one request per connection. `GET /` is the viewer page
+  (`assets/viewer.html`), `GET /api/cast` and `GET /api/ping?t=` are JSON, `GET
+  /cast/stream?nonce=` is the wire stream above and `GET /cast/live.h264` is the stream as raw
+  Annex B for ffplay, VLC or OBS, from the next key frame. HTTP viewers count toward
+  `viewers_max` and appear in the status file as `web`. Every answer requires `Host` to be the
+  link's address (else `421`), accepts only `GET` (`405`), answers `404` for other paths, and
+  drops a head over `http_head_bytes` (2048) or slower than `http_head_ms` (2 s). CORS is echoed
+  only for the sites in `viewer.origins` ([contract.json](contract.json)) and `http://localhost` / `http://127.0.0.1`. While the listener is
+  bound the bridge writes `run/screencast/portal` (the port it really is bound to) for the captive
+  portal and removes it when the listener closes. Home's waiting line is `http://<address> or tg run
+  screencast --discover`, with `:<http_port>` unless the Network mod reports `portal=`.
+
+### Phones in the browser
+
+Open `http://<address>:47802/` (on the goggles' hotspot `http://192.168.4.1:47802/`). The analog picture comes as JPEG and
+changes to H.264 when the link cannot carry it. The goggles' own liveview is always H.264, and the page plays it one of two ways:
+
+- **WebCodecs**, where the browser has `VideoDecoder` and it takes the stream's codec. Safari has it on this plain HTTP page too:
+  WebKit 27.2 was checked on Linux, an iPhone was not yet. Chrome and Firefox have it only on secure pages.
+- **MediaSource** everywhere else (ManagedMediaSource on an iPhone). It holds back at least 0.15 s so that the picture does not
+  stop, and collects up to 8 pictures of the liveview before it hands them on.
+
+When the decoder does not start, gives no picture within 3 s or fails in the first second after its first one, the page goes on
+with MediaSource by itself, without a new connection, until it is loaded again. `#mse` behind the address skips WebCodecs, to compare.
+
+The line at the bottom says which way plays (`JPEG`, `WebCodecs` or `MediaSource`), the pictures a second, the bitrate and the
+delay. The delay runs from the moment the bridge got the picture to its drawing, for MediaSource to its play position, as the
+median of 2 s. DJI's encoder before the bridge and the phone's screen are not in it.
+
+### The secure page
+
+Chrome has its video decoder only on https pages. The same page on a site (`viewer.secure_page`) therefore plays there with
+WebCodecs and reads the stream from the goggles across the network. When it is set, the goggles' own page shows Chrome from 142 on
+a line with the address for 20 s, and so browsers that name themselves exactly like Chrome. Others do not see it, and an iPhone
+does not need it.
+
+- **Publish:** `assets/viewer.html` as `index.html` and `web/secure/sw.js` beside it, in one folder over https. The worker keeps the
+  page, so that it opens on the hotspot, which has no internet. It must have been open once with internet; when the goggles
+  are newer than the kept page, it asks for that again.
+- **Chrome asks once** whether the site may access other devices on the local network, and keeps the answer. The page
+  waits for it however long it takes, and connects by itself; a browser that does not tell its permission needs a second press then. That also lifts its
+  ban on http from an https page, for private addresses only. The page asks `192.168.4.1`, or `#goggles=<private address>[:port]`.
+- **Try it without a site:** the two files behind any web server on `http://localhost`, which is a secure page too. The bridge's own
+  page does not open there: the bridge answers only to its address.
+- **Who may read the picture:** of the web's sites those in `viewer.origins`, each after the person allowed it. Up to 0.10.3 it was
+  every https site. Programs and people on the same network are not held back by this: see Security.
+- **A phone and mobile data:** Android sends everything over mobile data while the Wi-Fi has no internet, and then neither page
+  reaches the goggles. Turn mobile data off, or choose to stay connected (on a sign-in window: use this network as it is).
+  Android 17 may also want "Nearby devices" allowed for Chrome.
+
+Changing `port`, `discovery`, `discovery_port` or `http_port` while serving updates the listeners without
+restarting the session or interrupting a connected viewer; `run/screencast/portal` follows the HTTP port.
+The panel saves a port only when it is
 one (1 to 65535); an empty value is the default, and any other value set with `tg config` that is not a
 port is logged and the default is used. A stopped bridge stays stopped. If a requested port cannot bind, the old listener stays
 active and the bridge logs the reason; choose a free port instead.

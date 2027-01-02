@@ -1,5 +1,5 @@
 // The bridge's side of the network mod's CLI contract (bridge/net_ask.c), against the network program
-// itself built for the host with its dry run (mods/network/test).
+// itself built for the host with its dry run (device/core/network/test).
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -12,7 +12,7 @@ const { after, before, test } = linuxC;
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SDK = resolve(HERE, "../../../device/sdk");
-const NET = resolve(HERE, "../../network/src");
+const NET = resolve(HERE, "../../../device/core/network/src");
 const TMP = mkdtempSync(join(tmpdir(), "net-ask-"));
 const ASK = join(TMP, "ask");
 const PROGRAM = join(TMP, "network");
@@ -20,7 +20,7 @@ const PROGRAM = join(TMP, "network");
 before(() => {
   const flags = ["-O1", "-Wall", "-Wextra", "-Werror", "-std=gnu11", "-I", SDK];
   execFileSync("cc", [...flags, "-DTG_WIFI_HOST_TEST", "-I", NET, "-I", resolve(NET, "../gen"), "-o", PROGRAM, ...readdirSync(NET).filter((f) => f.endsWith(".c")).map((f) => join(NET, f))]);
-  execFileSync("cc", [...flags, "-I", resolve(HERE, "../bridge"), "-Wl,--wrap=kill,--wrap=waitpid", "-o", ASK, resolve(HERE, "../bridge/net_ask.c"), join(HERE, "net_ask_driver.c")]);
+  execFileSync("cc", [...flags, "-I", resolve(HERE, "../bridge"), "-I", resolve(HERE, "../gen"), "-Wl,--wrap=kill,--wrap=waitpid", "-o", ASK, resolve(HERE, "../bridge/net_ask.c"), join(HERE, "net_ask_driver.c")]);
 });
 after(() => rmSync(TMP, { recursive: true, force: true }));
 
